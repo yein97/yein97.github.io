@@ -120,7 +120,7 @@ const BACKTEST = { net: 8456726, wins: 26, trades: 31, mdd: -0.1115 };
 // 미리보기용: ?data=./폴더/ 를 주면 같은 사이트의 그 폴더에서 JSON 을 읽는다 (다른 사이트 주소는 받지 않음)
 const LOCAL_DATA = (() => { const d = new URLSearchParams(location.search).get('data'); return d && /^\.\/[\w\-\/]*\/$/.test(d) ? d : null; })();
 const R = { cfg: null, st: null, trades: null, eq: null, sha: null, fetchedAt: 0, err: null, rate: false, busy: false,
-  plan: 'final', open: {}, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '' }, sending: false, pending: false, focusKey: null };
+  plan: 'final', open: {}, manual: null, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '', msym: 'SOXL', mpx: '', munit: '원', mfx: '' }, sending: false, pending: false, focusKey: null };
 
 // ---------- 형식 ----------
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -378,6 +378,84 @@ function awaitingCard() {
       ${buy ? `<label>실제 수량 (주)<input id="f-dq" inputmode="numeric" autocomplete="off" value="${esc(f.dq)}" placeholder="${a.q}"></label>` : ''}</div>
       <button class="btn go" data-act="resp-diff">이 값으로 보내기</button></div></details></section>`;
 }
+// ---------- 가격 직접 넣기 (데이마켓 등 엔진이 안 보는 시간용) ----------
+function liveFx() { const x = R.st && (R.st.fx || (R.st.view && R.st.view.fx)); return x && x.rate ? x : null; }
+function fxNow() { const f = +R.form.mfx; if (f > 0) return f; const x = liveFx(); return x ? x.rate : R.cfg.fx_krw_per_usd; }
+function judgeManual(sym, usd) {
+  const v = R.st.view, p = v.plans.final, k = rules(), ref = v.ref, t = now();
+  if (!ref) return { err: '기준가가 아직 없어요. 엔진이 한 번 돈 뒤에 다시 해 주세요.' };
+  const j = SYM.indexOf(sym), o = 1 - j, chg = [0, 0];
+  chg[j] = usd / ref[j] - 1; chg[o] = -chg[j];                 // 둘 다 같은 지수의 3배·반대 3배 → 종가 기준 등락률이 반대
+  const price = [ref[0] * (1 + chg[0]), ref[1] * (1 + chg[1])]; price[j] = usd;
+  const out = { sym, j, o, chg, price };
+  const pos = p.pos;
+  if (pos) {
+    const cur = price[pos.j], r = cur / pos.px - 1, ext = pos.mode === 'ext', sn = pos.snooze || {};
+    let kind = null;
+    if (!ext) {
+      if (t - pos.ft <= k.early.minutes * 60 && r <= -k.early.loss + 1e-12) kind = 'early';
+      else if (r >= k.tp - 1e-12) kind = 'tp';
+      else if (r <= -k.sl + 1e-12) kind = 'sl';
+    } else {
+      const pk = Math.max(pos.pk || 0, r);
+      if (r >= k.tp2 - 1e-12) kind = 'tp2';
+      else if (r <= k.floor + 1e-12) kind = 'floor';
+      else if ((1 + r) <= (1 + pk) * (1 - k.trail) + 1e-12) kind = 'trail';
+    }
+    out.hold = { pos, cur, r, ext, kind, snoozeUntil: kind && (sn[kind] || 0) > t ? sn[kind] : 0 };
+  } else {
+    const used = p.used || [];
+    const cand = [0, 1].filter(x => chg[x] >= k.rise - 1e-12 && !used.includes(SYM[x])).sort((a, b) => chg[b] - chg[a] || a - b);
+    if (cand.length) {
+      const b = cand[0], P = price[b], cashUsd = p.cash_krw / R.cfg.fx_krw_per_usd;
+      out.buy = { j: b, P, q: Math.floor(cashUsd * R.cfg.rules.size_frac / (P * (1 + k.se) * (1 + k.fee))) };
+    }
+    out.used = used;
+  }
+  return out;
+}
+function manualCard() {
+  const v = R.st.view, f = R.form, fx = liveFx(), closed = sessionNow(v) === 'closed', m = R.manual, k = rules();
+  const won = x => Math.round(x).toLocaleString('ko-KR') + '원';
+  let res = '';
+  if (m && m.err) res = `<p class="warnbox">${esc(m.err)}</p>`;
+  else if (m) {
+    const F = m.fx, rows = [0, 1].map(x => `<li><span>${SYM[x]} ${x === m.j ? '<span class="badge">넣은 값</span>' : '<span class="badge">추정</span>'}</span>
+      <b>$${px(m.price[x])} <span class="muted small">${won(m.price[x] * F)} · 기준 대비</span> <span class="${cls(m.chg[x])}">${pct(m.chg[x])}</span></b></li>`).join('');
+    let head = '', btn = '';
+    if (m.buy) {
+      const s = SYM[m.buy.j], P = m.buy.P;
+      head = `<div class="big">👉 ${s} ${m.buy.q}주를 $${px(P)} 부근에 사세요</div>
+        <p class="small">약 ${won(m.buy.q * P * F)} · 진입선 +${n100(k.rise)}% 돌파 · 익절 +${n100(k.tp)}% $${px(P * (1 + k.tp))} · 손절 −${n100(k.sl)}% $${px(P * (1 - k.sl))} · 조기손절 −${n100(k.early.loss)}% $${px(P * (1 - k.early.loss))} (산 뒤 ${k.early.minutes}분까지)</p>`;
+      btn = `<button class="btn go" data-act="man-buy">이대로 샀어요 (${s} ${m.buy.q}주 @ $${px(P)})</button>`;
+    } else if (m.hold && m.hold.kind) {
+      const h = m.hold, s = SYM[h.pos.j];
+      head = h.snoozeUntil
+        ? `<div class="big">${s} 매도 조건(${esc(REASON[h.kind])})이지만, 건너뛴 조건이라 ${bothShort(h.snoozeUntil)}까지는 쉬어요</div>`
+        : `<div class="big">👉 ${s} ${h.pos.q}주 전부를 $${px(h.cur)} 부근에 파세요</div>
+           <p class="small">이유: ${esc(REASON[h.kind])} · 체결가 $${px(h.pos.px)} 대비 <b class="${cls(h.r)}">${pct(h.r)}</b>${h.kind === 'tp' ? ' · 데이마켓은 5분봉이 없어 탄력(연장) 판단 없이 +5%면 익절로 봐요' : ''}</p>`;
+      btn = h.snoozeUntil ? '' : `<button class="btn go" data-act="man-sell">이대로 팔았어요 (${s} ${h.pos.q}주 @ $${px(h.cur)})</button>`;
+    } else if (m.hold) {
+      const h = m.hold, s = SYM[h.pos.j], px0 = h.pos.px;
+      head = `<div class="big">✋ ${s} 계속 보유하세요 (${pct(h.r)})</div>
+        <p class="small">${h.ext ? `목표 +${n100(k.tp2)}% $${px(px0 * (1 + k.tp2))} · 바닥선 +${n100(k.floor)}% $${px(px0 * (1 + k.floor))}`
+          : `익절 +${n100(k.tp)}% $${px(px0 * (1 + k.tp))}까지 ${pct(px0 * (1 + k.tp) / h.cur - 1)} · 손절 −${n100(k.sl)}% $${px(px0 * (1 - k.sl))}`}</p>`;
+    } else {
+      const line = v.entry_line, need = [0, 1].map(x => `${SYM[x]} ${(m.used || []).includes(SYM[x]) ? '오늘 이미 매수 → 안 삼' : `진입선 $${px(line[x])}까지 ${pct(line[x] / m.price[x] - 1)}`}`);
+      head = `<div class="big">아직이에요 · 보유 없음 그대로</div><p class="small">${need.join(' · ')}</p>`;
+    }
+    res = `<div class="okbox" style="background:var(--soft);color:var(--fg)">${head}<ul class="rows" style="margin-top:8px">${rows}</ul>
+      <p class="small muted">환율 ${F.toLocaleString('ko-KR')}원 · 다른 종목 가격은 "기준가 × (1 − 넣은 종목 등락률)"로 추정 · 이 판단은 이 폰에서만 해요(알림은 안 가요).</p></div>${btn}`;
+  }
+  return `<section class="card"><h2>가격 직접 넣기 ${closed ? '· 지금은 엔진이 안 보는 시간(데이마켓 등)' : ''}</h2>
+    <p class="small">토스에서 본 지금 가격을 <b>한 종목만</b> 넣으면, 우리 기준선과 비교해 사세요·파세요를 알려 드려요. 다른 종목은 반대 방향으로 추정해요.</p>
+    <div class="row"><label>종목<select id="f-msym">${SYM.map(x => `<option ${f.msym === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label>지금 가격<input id="f-mpx" inputmode="decimal" autocomplete="off" value="${esc(f.mpx)}" placeholder="${f.munit === '원' ? '예: 49,100' : '예: 35.85'}"></label>
+      <label>단위<select id="f-munit">${['원', '$'].map(x => `<option ${f.munit === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label></div>
+    ${f.munit === '원' ? `<label>환율 (원/$, 비우면 ${fx ? `최근 ${fx.rate.toLocaleString('ko-KR')}원 · ${dur(now() - fx.at)} 전` : `기본 ${R.cfg.fx_krw_per_usd}원`})<input id="f-mfx" inputmode="decimal" autocomplete="off" value="${esc(f.mfx)}" placeholder="${fx ? fx.rate : R.cfg.fx_krw_per_usd}"></label>` : ''}
+    <button class="btn go" data-act="man-check">기준선과 비교</button>${res}</section>`;
+}
+
 function inputCard() {
   const p = R.st.view.plans.final, pos = p.pos, f = R.form, paused = R.st.paused;
   const cmds = (R.st.commands || []).slice(-6).reverse().map(c => `<div class="it"><div class="small muted">${both(c.applied_at)}</div><div class="small">${esc(c.result)}</div></div>`).join('');
@@ -449,7 +527,7 @@ function render() {
     app.innerHTML = header() + (R.err ? `<p class="warnbox">${esc(R.err)}</p>` : '<p class="muted">불러오는 중…</p>') + footer();
     return;
   }
-  app.innerHTML = [header(), banners(), awaitingCard(), statusCard(), inputCard(), todayCard(), chartCard(), alertsCard(), tradesCard(), ntfyCard(), settingsCard(), footer()].join('');
+  app.innerHTML = [header(), banners(), awaitingCard(), statusCard(), manualCard(), inputCard(), todayCard(), chartCard(), alertsCard(), tradesCard(), ntfyCard(), settingsCard(), footer()].join('');
   if (R.focusKey) { const el = document.getElementById('await'); if (el) el.scrollIntoView(); R.focusKey = null; }
 }
 
@@ -494,6 +572,19 @@ document.addEventListener('click', async e => {
     const p = val('f-spx');
     if (p && !(+p > 0)) { toast('가격을 확인해 주세요'); return; }
     if (confirm(`${SYM[pos.j]} ${pos.q}주를 판 것으로 기록할까요?`) && await sendCmd({ a: 'sell', px: p }, '직접 팔았어요')) { R.form.spx = ''; render(); }
+  } else if (act === 'man-check') {
+    const n = +val('f-mpx').replace(/[^0-9.]/g, ''), unit = val('f-munit') || R.form.munit, sym = val('f-msym') || R.form.msym;
+    if (!(n > 0)) { toast('지금 가격을 넣어 주세요'); return; }
+    const F = fxNow(), usd = unit === '원' ? n / F : n;
+    R.manual = Object.assign(judgeManual(sym, usd), { fx: F, at: now() });
+    if (document.activeElement) document.activeElement.blur();
+    render();
+  } else if (act === 'man-buy' && R.manual && R.manual.buy) {
+    const b = R.manual.buy, s = SYM[b.j];
+    if (await sendCmd({ a: 'buy', sym: s, px: b.P.toFixed(4), q: String(b.q) }, `${s} ${b.q}주 샀어요`)) { R.manual = null; render(); }
+  } else if (act === 'man-sell' && R.manual && R.manual.hold) {
+    const h = R.manual.hold;
+    if (await sendCmd({ a: 'sell', px: h.cur.toFixed(4) }, `${SYM[h.pos.j]} 팔았어요`)) { R.manual = null; render(); }
   } else if (act === 'pause' || act === 'resume') {
     await sendCmd({ a: act }, act === 'pause' ? '일시정지' : '재개');
   } else if (act === 'reset') {
@@ -502,10 +593,14 @@ document.addEventListener('click', async e => {
   else if (act === 'topic-copy') { navigator.clipboard.writeText(store.get(LS.topic) || '').then(() => toast('복사했어요. ntfy 앱에 붙여넣으세요.'), () => toast('복사하지 못했어요')); }
 });
 document.addEventListener('input', e => {
-  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq' }[e.target.id];
+  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq', 'f-mpx': 'mpx', 'f-mfx': 'mfx' }[e.target.id];
   if (m) R.form[m] = e.target.value;
 });
-document.addEventListener('change', e => { if (e.target.id === 'f-sym') R.form.sym = e.target.value; });
+document.addEventListener('change', e => {
+  if (e.target.id === 'f-sym') R.form.sym = e.target.value;
+  if (e.target.id === 'f-msym') R.form.msym = e.target.value;
+  if (e.target.id === 'f-munit') { R.form.munit = e.target.value; e.target.blur(); render(); }
+});
 // 알림을 누르면 #t=토픽(&in=신호) 로 열린다 → 이 폰에 저장하고 주소에서는 지운다
 (function pair() {
   if (!location.hash) return;

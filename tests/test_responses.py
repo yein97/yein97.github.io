@@ -224,3 +224,20 @@ def test_test_button_changes_nothing(cal, cfg, tmp_path):
     eng.tick()
     assert eng.plans['final'].state()['pos'] == before['pos'] and eng.plans['final'].cash == before['cash']
     assert any('테스트 버튼' in m['title'] for m in ntfy.sent if m['kind'] == 'control')
+
+
+def test_live_fx_is_stored(cal, cfg, tmp_path):
+    class Y:
+        fail_streak, last_error = 0, None
+
+        def chart(self, symbol, rng='2d', interval='5m', prepost=True):
+            if symbol == 'KRW=X':
+                return dict(meta=dict(regularMarketPrice=1333.9, regularMarketTime=1))
+            return dict(timestamp=[], indicators=dict(quote=[{}]))
+
+    eng = make_live(cal, cfg, tmp_path, D, 3, 40)
+    eng.yahoo = Y()
+    eng.tick()
+    assert eng.st['fx']['rate'] == 1333.9
+    eng.save()
+    assert eng.st['view']['fx']['rate'] == 1333.9

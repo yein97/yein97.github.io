@@ -81,6 +81,7 @@ class LiveEngine:
         got = self.fetch(now)
         if got is not None:
             self.ingest(got, now)
+        self.refresh_fx(now)
         self.daily_notice(now)
         self.health(now)
         self.flush(now)
@@ -247,6 +248,20 @@ class LiveEngine:
                                    self.app_url, self.st['paused']))
         self.st['notices']['daily'] = d
         self.dirty = True
+
+    def refresh_fx(self, now: float) -> None:
+        """실제 환율(USD/KRW)을 30분마다 받아 둔다. 웹앱에서 원화 가격을 달러로 바꿀 때 쓴다(모델 손익 환율은 config 고정)."""
+        if now - (self.st.get('fx') or {}).get('at', 0) < 1800:
+            return
+        try:
+            meta = (self.yahoo.chart('KRW=X', '5d', interval='1d', prepost=False) or {}).get('meta') or {}
+        except YahooError as e:
+            self.log(f'환율 실패: {e}')
+            return
+        rate = meta.get('regularMarketPrice')
+        if isinstance(rate, (int, float)) and 500 < rate < 5000:
+            self.st['fx'] = dict(rate=float(rate), at=now, quote_t=meta.get('regularMarketTime'))
+            self.dirty = True
 
     def refresh_official(self, now: float) -> None:
         today = et_date(now)
@@ -473,4 +488,5 @@ class LiveEngine:
             entry_line=[r * (1 + p.entry_rise) for r in ref] if ref else None,
             early_close=self.cal.is_early_close(sess_d), bounds=b, last_bar=self.market.last_bar,
             next_decision_at=nxt, paused=self.st['paused'], plans=plans, ref_mode=self.cfg['reference_price'],
-            awaiting=self.st.get('awaiting'), resell_min=int(self.cfg['notify'].get('resell_after_skip_min', 30)))
+            awaiting=self.st.get('awaiting'), resell_min=int(self.cfg['notify'].get('resell_after_skip_min', 30)),
+            fx=self.st.get('fx'))
