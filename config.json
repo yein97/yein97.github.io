@@ -1,0 +1,37 @@
+{
+  "_설명": "규칙 값은 백테스트에서 확정한 값이다. 임의로 바꾸지 않는다. 엔진(GitHub Actions)이 이 파일을 읽고, 웹앱은 읽기 전용으로 보여 준다.",
+  "symbols": ["SOXL", "SOXS"],
+  "seed_krw": 10000000,
+  "fx_krw_per_usd": 1330,
+  "reference_price": "last_regular_5m_close",
+  "rules": {
+    "entry_rise": 0.07,
+    "size_frac": 0.5,
+    "take_profit": 0.05,
+    "stop_loss": 0.12,
+    "early_stop": { "minutes": 60, "loss": 0.06 },
+    "momentum": { "fast_minutes": 30, "speed_5m": 0.02, "volume_mult": 2.0, "volume_days": 5 },
+    "extended": { "take_profit": 0.15, "floor": 0.03, "trail": 0.05 },
+    "stale_fill_seconds": 300
+  },
+  "costs": { "fee_per_side": 0.001, "slippage_regular": 0.0005, "slippage_extended": 0.0015 },
+  "notify": {
+    "server": "https://ntfy.sh",
+    "app_url": "https://yein97.github.io/",
+    "send_base_plan": false,
+    "daily_notice_et": "03:30"
+  },
+  "engine": {
+    "window_start_et": "03:25",
+    "window_end_after_post_min": 5,
+    "poll_seconds": 60,
+    "bar_grace_seconds": 60,
+    "max_run_minutes": 345,
+    "stale_data_minutes": 10,
+    "late_bar_minutes": 4,
+    "yahoo_fail_alert": 3,
+    "commit_every_minutes": 10
+  },
+  "repo": "yein97/yein97.github.io",
+  "data_branch": "data"
+}

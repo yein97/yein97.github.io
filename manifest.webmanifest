@@ -1,0 +1,16 @@
+{
+  "name": "SOXL·SOXS 신호",
+  "short_name": "SOXL 신호",
+  "description": "SOXL·SOXS 5분봉 매매 신호 알림 (참고용)",
+  "lang": "ko",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#0D0F13",
+  "theme_color": "#0D0F13",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

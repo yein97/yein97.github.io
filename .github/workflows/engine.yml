@@ -1,0 +1,63 @@
+# 신호 엔진: 한 번 실행되면 1분마다 Yahoo 를 확인하는 루프를 돌고(최대 345분), 끝날 때 다음 실행을 직접 띄운다.
+# 감시용 cron(매시 7분·37분)은 엔진이 안 돌고 있으면 새로 띄운다. 이미 돌고 있으면 concurrency 때문에
+# 대기열에서 기다렸다가 앞 실행이 끝나면 바로 이어받는다(동시에 두 개가 돌지 않음).
+name: engine
+
+on:
+  schedule:
+    - cron: '7,37 7-23 * * 1-5'   # 월~금 UTC 07~23시 = ET 03시 이후
+    - cron: '7,37 0-1 * * 2-6'    # 화~토 UTC 00~01시 = ET 전날 저녁(애프터장)
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: '실행 이유 (기록용)'
+        required: false
+        default: 'manual'
+
+permissions:
+  contents: write   # data 브랜치에 상태 커밋
+  actions: write    # 다음 실행 띄우기, 60일 비활성 대비 '사용' 설정
+
+concurrency:
+  group: engine
+  cancel-in-progress: false
+
+jobs:
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 거래 시간인지 확인
+        id: pre
+        run: python3 engine/precheck.py "${{ github.event_name }}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v7
+        if: steps.pre.outputs.run == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 패키지 설치
+        if: steps.pre.outputs.run == 'true'
+        run: pip install -r requirements.txt
+
+      - name: data 브랜치 가져오기
+        if: steps.pre.outputs.run == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: data
+          path: data
+
+      - name: 엔진 실행
+        if: steps.pre.outputs.run == 'true'
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          git -C data config user.name "github-actions[bot]"
+          git -C data config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python -m engine run --data data

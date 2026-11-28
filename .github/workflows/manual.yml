@@ -1,0 +1,70 @@
+# 실제 체결 입력: 폰의 GitHub 앱이나 웹(Actions → manual → Run workflow), 또는 웹앱의 '실제 체결 입력'에서 실행.
+# 입력은 data 브랜치 inbox/ 에 저장되고, 엔진이 1분 안에(장 밖이면 바로 띄운 엔진이) 반영한다.
+name: manual
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: '무엇을 할까요?'
+        type: choice
+        required: true
+        options: ['매수 체결', '매도 완료', '보유 초기화', '일시정지', '재개']
+      symbol:
+        description: '종목 (매수 체결일 때)'
+        type: choice
+        default: 'SOXL'
+        options: ['SOXL', 'SOXS']
+      price:
+        description: '체결가, 달러 (매수 체결은 꼭, 매도 완료는 선택)'
+        required: false
+        default: ''
+      qty:
+        description: '수량, 주 (매수 체결일 때)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: manual-input
+  cancel-in-progress: false
+
+jobs:
+  input:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/checkout@v7
+        with:
+          ref: data
+          path: data
+
+      - name: 입력 저장
+        env:
+          ACTION: ${{ inputs.action }}
+          SYMBOL: ${{ inputs.symbol }}
+          PRICE: ${{ inputs.price }}
+          QTY: ${{ inputs.qty }}
+        run: |
+          python3 -m engine command --data data --action "$ACTION" --symbol "$SYMBOL" --price "$PRICE" --qty "$QTY"
+          cd data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add inbox
+          git commit -q -m "입력: $ACTION"
+          for i in 1 2 3 4 5; do
+            git push -q && exit 0
+            git pull --rebase -q || true
+            sleep $((i * 2))
+          done
+          exit 1
+
+      - name: 엔진에 바로 반영 요청
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run engine.yml -f reason=manual-input

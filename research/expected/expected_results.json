@@ -1,0 +1,55 @@
+{
+ "period": "2026-09-29~2026-11-27 (ET), 5-minute bars incl. pre/post",
+ "seed_krw": 10000000,
+ "fx_krw_per_usd": 1330,
+ "costs": {
+  "fee_per_side": 0.001,
+  "slippage_regular": 0.0005,
+  "slippage_extended": 0.0015
+ },
+ "fill": "open of the next 5-minute bar after the signal bar",
+ "results": {
+  "final (momentum + early stop)": {
+   "net_krw": 8456726,
+   "trades": 31,
+   "wins": 26,
+   "max_drawdown": -0.1115,
+   "exits": {
+    "n_tp": 17,
+    "n_tp2": 5,
+    "n_floor": 3,
+    "n_trail": 1,
+    "n_sl": 3,
+    "n_early": 2
+   }
+  },
+  "momentum (no early stop)": {
+   "net_krw": 7242690,
+   "trades": 31,
+   "wins": 26,
+   "max_drawdown": -0.1276,
+   "exits": {
+    "n_tp": 17,
+    "n_tp2": 5,
+    "n_floor": 3,
+    "n_trail": 1,
+    "n_sl": 5,
+    "n_early": 0
+   }
+  },
+  "base safety plan": {
+   "net_krw": 5594054,
+   "trades": 32,
+   "wins": 27,
+   "max_drawdown": -0.1076,
+   "exits": {
+    "n_tp": 27,
+    "n_tp2": 0,
+    "n_floor": 0,
+    "n_trail": 0,
+    "n_sl": 5,
+    "n_early": 0
+   }
+  }
+ }
+}

@@ -1,0 +1,57 @@
+# 알림 테스트 (테스트 토픽 NTFY_TOPIC_TEST 로만 보냄)
+#  - 견본 전부: 매수·보유 연장·매도(이유 6가지)·매수 취소·하루 시작·점검·입력 반영 견본을 한 번에
+#  - 과거 하루 재생: 그날을 1분 간격 시계로 빠르게 다시 돌리며 실제 흐름대로 알림
+name: notify-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: '무엇을 보낼까요?'
+        type: choice
+        required: true
+        default: '견본 전부'
+        options: ['견본 전부', '과거 하루 재생']
+      date:
+        description: '재생할 날 (ET, 2026-09-29 ~ 2026-11-27)'
+        required: false
+        default: '2026-11-19'
+      pace:
+        description: '실제 몇 초마다 1분씩 진행할지 (0.5 면 하루 약 8분)'
+        required: false
+        default: '0.5'
+      start:
+        description: '시작 시각 ET'
+        required: false
+        default: '03:25'
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - run: pip install -r requirements.txt
+      - name: 보내기
+        env:
+          NTFY_TOPIC_TEST: ${{ secrets.NTFY_TOPIC_TEST }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          MODE: ${{ inputs.mode }}
+          DATE: ${{ inputs.date }}
+          PACE: ${{ inputs.pace }}
+          START: ${{ inputs.start }}
+        run: |
+          if [ -z "$NTFY_TOPIC_TEST" ]; then echo "Secret NTFY_TOPIC_TEST 가 없어요"; exit 1; fi
+          if [ "$MODE" = "견본 전부" ]; then
+            python -m engine notify-samples
+          else
+            python -m engine replay-day "$DATE" --pace "$PACE" --start "$START"
+          fi
