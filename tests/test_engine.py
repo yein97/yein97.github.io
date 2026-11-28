@@ -329,7 +329,7 @@ def test_manual_commands(cal, cfg, tmp_path):
     assert not eng.st['paused'] and eng.plans['final'].pos is None
     assert eng.plans['final'].trades[-1]['reason'] == 'manual'
     assert eng.data.inbox() == []
-    assert all('[입력 반영]' in m['title'] for m in ntfy.sent if m['kind'] == 'control')
+    assert all(m['title'].startswith('[반영]') for m in ntfy.sent if m['kind'] == 'control')
 
 
 def test_daily_notice_contents(cal, cfg, tmp_path):
@@ -347,9 +347,9 @@ def test_buy_message_format(cal, cfg):
     t = et_epoch('2026-11-20', 4, 0)
     m = N.event_message(dict(type='buy_signal', j=1, t=t, close=53.28, ref=49.0, chg=53.28 / 49 - 1, both=False, other_chg=0,
                              est_q=70, budget=3759), p, t + 370, 'https://x/')
-    assert m['title'] == '[매수] SOXS' and m['priority'] == 4
-    for s in ('53.28 부근 매수', '기준 49.00 대비 +8.7%', '약 70주', '익절 +5% 55.94', '손절 −12% 46.89', '조기손절 −6% 50.08',
-              '19:05 KST', '지연 1분 10초', '04:00~04:05 ET'):
+    assert m['title'] == '[매수] SOXS 70주 · $53.28 부근' and m['priority'] == 4
+    for s in ('SOXS 70주를 $53.28 부근에 사세요', '기준가 $49.00 대비 +8.7%', '익절 +5% $55.94', '손절 −12% $46.89',
+              '조기손절 −6% $50.08', '19:05 KST', '지연 1분 10초', '04:00~04:05 ET'):
         assert s in m['body'], s
 
 

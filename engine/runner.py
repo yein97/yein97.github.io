@@ -14,7 +14,7 @@ import time
 import urllib.request
 
 from .live import LiveEngine
-from .notify import Ntfy
+from .notify import Ntfy, NtfyCommands
 from .store import DataDir, Git
 from .timeutil import both, et_date, et_epoch
 from .yahoo import Yahoo
@@ -61,7 +61,8 @@ def run_live(cfg: dict, cal, data_path: str, max_minutes: float = None, once: bo
     max_sec = (max_minutes or e['max_run_minutes']) * 60
     if git:
         git.pull()
-    eng = LiveEngine(cfg, cal, data, Yahoo(), ntfy, log=log, run_id=os.environ.get('GITHUB_RUN_ID', 'local'))
+    cmds = NtfyCommands(cfg['notify']['server'], ntfy.topic, ntfy.token) if ntfy.topic else None
+    eng = LiveEngine(cfg, cal, data, Yahoo(), ntfy, log=log, run_id=os.environ.get('GITHUB_RUN_ID', 'local'), cmds=cmds)
     last_commit, handoff = 0.0, False
 
     def commit(now, why):

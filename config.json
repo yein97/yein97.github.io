@@ -19,6 +19,7 @@
     "server": "https://ntfy.sh",
     "app_url": "https://yein97.github.io/",
     "send_base_plan": false,
+    "resell_after_skip_min": 30,
     "daily_notice_et": "03:30"
   },
   "engine": {

@@ -10,6 +10,8 @@ tick(now) 한 번 =
 """
 from __future__ import annotations
 
+import json
+import os
 import time
 
 from . import notify as N
@@ -20,7 +22,8 @@ from .yahoo import YahooError, aggregate_1m, align, parse_chart, parse_daily
 
 PLANS = ('final', 'base')
 ACTIONS = {'매수 체결': 'buy', '매도 완료': 'sell', '보유 초기화': 'reset', '일시정지': 'pause', '재개': 'resume',
-           'buy': 'buy', 'sell': 'sell', 'reset': 'reset', 'pause': 'pause', 'resume': 'resume'}
+           'buy': 'buy', 'sell': 'sell', 'reset': 'reset', 'pause': 'pause', 'resume': 'resume',
+           'done': 'done', 'skip': 'skip'}
 KNOWN_GAP_MIN = (9 * 60 + 15, 9 * 60 + 20, 9 * 60 + 25)   # Yahoo 5분봉에 09:15~09:25 ET 봉이 없다 (기준 데이터도 같음)
 
 
@@ -32,8 +35,9 @@ def default_state(now: float) -> dict:
 
 
 class LiveEngine:
-    def __init__(self, cfg: dict, cal, data, yahoo, ntfy, log=print, run_id: str = 'local', clock=time.time):
+    def __init__(self, cfg: dict, cal, data, yahoo, ntfy, log=print, run_id: str = 'local', clock=time.time, cmds=None):
         self.cfg, self.cal, self.data, self.yahoo, self.ntfy, self.log = cfg, cal, data, yahoo, ntfy, log
+        self.cmds = cmds          # 명령 토픽(알림 버튼·웹앱 입력) 읽는 곳
         self.clock = clock
         e = cfg['engine']
         self.grace = e['bar_grace_seconds']
@@ -72,6 +76,7 @@ class LiveEngine:
     # ================= 한 번 돌기 =================
     def tick(self, now: float = None) -> bool:
         now = self.clock() if now is None else now
+        self.poll_commands(now)
         self.apply_commands(now)
         got = self.fetch(now)
         if got is not None:
@@ -169,6 +174,10 @@ class LiveEngine:
         m = N.event_message(ev, self.params[plan], now, self.app_url, plan)
         if m:
             self.queue(m)
+            r = m.get('resp')
+            if r and plan == 'final':   # 버튼 응답을 기다리는 신호 (웹앱에도 버튼을 보여 줌)
+                self.st['awaiting'] = dict(key=f"{r['typ']}:{SYMBOLS[r['j']]}:{r['sig']}", typ=r['typ'], sym=SYMBOLS[r['j']],
+                                           q=r['q'], px=r['px'], title=m['title'], created=now)
 
     def record(self, plan: str, ev: dict, now: float) -> None:
         """체결(모델) 기록: 알림은 보내지 않고 기록만."""
@@ -319,25 +328,76 @@ class LiveEngine:
             t += 300
         return None
 
-    # ----- 실제 체결 입력 -----
+    # ----- 실제 체결 입력: 알림 버튼·웹앱(ntfy 명령 토픽), GitHub manual 워크플로(inbox) -----
+    def poll_commands(self, now: float) -> None:
+        if self.cmds is None:
+            return
+        try:
+            msgs = self.cmds.fetch(self.st.get('cmd_cursor') or '12h')
+        except Exception as e:  # noqa: BLE001 - 다음 번에 다시 읽음
+            self.log(f'명령 읽기 실패: {e}')
+            return
+        seen = self.st.setdefault('cmd_seen', [])
+        for m in msgs:
+            if not m.get('id') or m['id'] in seen:
+                continue
+            seen.append(m['id'])
+            self.st['cmd_cursor'] = m['id']
+            try:
+                cmd = json.loads(m['message'])
+            except ValueError:
+                continue
+            if isinstance(cmd, dict) and cmd.get('a'):
+                self.run_command(dict(cmd, id=m['id'], at=m.get('time') or now, source='app'), now)
+        self.st['cmd_seen'] = seen[-300:]
+
     def apply_commands(self, now: float) -> None:
         for path, cmd in self.data.inbox():
-            try:
-                result = self.apply(cmd, now)
-            except Exception as e:  # noqa: BLE001 - 잘못된 입력은 기록하고 넘어감
-                result = f'반영 못 함: {e}'
-            self.st['commands'] = (self.st['commands'] + [dict(cmd, applied_at=now, result=result)])[-100:]
-            import os
+            self.run_command(dict(cmd, source=cmd.get('source', 'github')), now)
             os.remove(path)
-            self.queue(N.msg(f'cmd:{cmd.get("id")}', '[입력 반영] ' + result, [self.position_line(), N.footer(None, now)],
-                             N.NORMAL, ['memo'], self.app_url, now, 'control'))
-            self.dirty = True
+
+    def run_command(self, cmd: dict, now: float) -> None:
+        act = ACTIONS.get(str(cmd.get('action') or cmd.get('a') or '').strip())
+        key = cmd.get('k')
+        resp = self.st.setdefault('responses', {})
+        if act in ('done', 'skip') and key and resp.get(key) == act:
+            return      # 같은 버튼을 두 번 누름
+        try:
+            result = self.apply(cmd, now)
+        except Exception as e:  # noqa: BLE001 - 잘못된 입력은 기록하고 넘어감
+            result = f'반영 못 함: {e}'
+        if act in ('done', 'skip') and key:
+            resp[key] = act
+            for k in list(resp)[:-200]:
+                del resp[k]
+        keep = {k: cmd.get(k) for k in ('a', 'action', 'k', 'sym', 'symbol', 'px', 'price', 'q', 'qty', 'source', 'id', 'at')}
+        self.st['commands'] = (self.st['commands'] + [dict({k: v for k, v in keep.items() if v not in (None, '')},
+                                                             applied_at=now, result=result)])[-100:]
+        self.queue(N.msg(f'cmd:{cmd.get("id") or int(now)}', '[반영] ' + result, [self.position_line(), N.footer(None, now)],
+                         N.NORMAL, ['memo'], self.app_url, now, 'control'))
+        self.dirty = True
 
     def apply(self, cmd: dict, now: float) -> str:
-        act = ACTIONS.get(str(cmd.get('action', '')).strip())
+        act = ACTIONS.get(str(cmd.get('action') or cmd.get('a') or '').strip())
         if act is None:
-            raise ValueError(f"알 수 없는 입력 '{cmd.get('action')}'")
+            raise ValueError(f"알 수 없는 입력 '{cmd.get('action') or cmd.get('a')}'")
         s = self.plans['final']
+        key = cmd.get('k')
+        sig = None
+        if key:
+            typ, ksym, ksig = str(key).split(':')
+            if ksym not in SYMBOLS:
+                raise ValueError('알 수 없는 종목')
+            sig = int(ksig)
+        if act in ('done', 'skip'):
+            if sig is None:
+                raise ValueError('어느 알림에 대한 응답인지 몰라요')
+            snooze = int(self.cfg['notify'].get('resell_after_skip_min', 30)) * 60
+            result, _ = s.respond(typ, SYMBOLS.index(ksym), sig, act, et_date(sig), snooze)
+            aw = self.st.get('awaiting')
+            if aw and aw.get('key') == key:
+                self.st['awaiting'] = None
+            return result
         if act == 'pause':
             self.st['paused'] = True
             return '일시정지: 알림을 보내지 않고 기록만 해요'
@@ -346,25 +406,43 @@ class LiveEngine:
             return '재개: 알림을 다시 보내요'
         if act == 'reset':
             s.reset_position()
-            return '보유 상태 초기화 (모델 보유·대기 주문 지움)'
-        sym = str(cmd.get('symbol', '')).upper()
-        price = float(cmd['price']) if str(cmd.get('price') or '').strip() else None
+            self.st['awaiting'] = None
+            return '보유 상태 초기화 (보유·대기 주문 지움)'
+        sym = str(cmd.get('symbol') or cmd.get('sym') or '').upper()
+        raw_px = str(cmd.get('price') or cmd.get('px') or '').strip()
+        price = float(raw_px) if raw_px else None
+        if price is not None and not price > 0:
+            raise ValueError('가격은 0보다 커야 해요')
         if act == 'buy':
             if sym not in SYMBOLS:
                 raise ValueError('종목은 SOXL 또는 SOXS')
-            q = int(float(cmd.get('qty') or 0))
-            if not price or price <= 0 or q <= 0:
+            q = int(float(cmd.get('qty') or cmd.get('q') or 0))
+            if not price or q <= 0:
                 raise ValueError('매수 체결가와 수량을 넣어 주세요')
-            bar_t = int(now // 300 * 300)
-            s.set_actual_buy(SYMBOLS.index(sym), price, q, bar_t)
-            return f'실제 매수 {sym} {q}주 @ {price:.2f} — 이후 판단은 이 값 기준'
+            j = SYMBOLS.index(sym)
+            keep = s.pos is not None and s.pos['j'] == j
+            s.set_actual_buy(j, price, q, int(now // 300 * 300))
+            if sig is not None and not keep:            # 알림의 '다르게 했어요': 그 신호의 체결로 본다
+                s.pos['ft'], s.pos['sig'] = sig + 300, sig
+            if self.st.get('awaiting') and (key is None or self.st['awaiting'].get('key') == key):
+                self.st['awaiting'] = None
+            return f'{sym} {q}주 @ ${price:.2f} 보유 중으로 기록했어요 · 이후 판단은 이 값 기준'
         if act == 'sell':
             if s.pos is None:
-                return '매도 완료: 보유가 없어 바꿀 것이 없어요'
+                tr = next((x for x in reversed(s.trades) if sig is not None and x['exit_sig_t'] == sig), None)
+                if tr is not None and price:      # 이미 매도 기록된 거래의 실제 매도가 고치기
+                    new = tr['shares'] * price * (1 - s.p.fee)
+                    s.cash += new - tr['proceeds']
+                    tr.update(exit_px=price, proceeds=new, pnl_usd=new - tr['cost'], pnl_krw=(new - tr['cost']) * s.p.fx,
+                              ret=new / tr['cost'] - 1, src='actual')
+                    return f"{tr['etf']} 매도가를 ${price:.2f}로 고쳤어요 · {N.krw(tr['pnl_krw'])}"
+                return '보유가 없어 바꿀 것이 없어요'
             lb = self.market.last_bar
             last = lb['close'][s.pos['j']] if lb else None
             tr = s.set_actual_sell(price, int(now), last)
-            return f"실제 매도 {tr['etf']} {tr['shares']}주 @ {tr['exit_px']:.2f} · {N.krw(tr['pnl_krw'])}"
+            if self.st.get('awaiting'):
+                self.st['awaiting'] = None
+            return f"{tr['etf']} {tr['shares']}주 매도 기록 @ ${tr['exit_px']:.2f} · {N.krw(tr['pnl_krw'])}"
         raise ValueError(act)
 
     # ----- 화면용 요약 -----
@@ -391,4 +469,5 @@ class LiveEngine:
             ref=list(ref) if ref else None, official=self.market.official.get(refd),
             entry_line=[r * (1 + p.entry_rise) for r in ref] if ref else None,
             early_close=self.cal.is_early_close(sess_d), bounds=b, last_bar=self.market.last_bar,
-            next_decision_at=nxt, paused=self.st['paused'], plans=plans, ref_mode=self.cfg['reference_price'])
+            next_decision_at=nxt, paused=self.st['paused'], plans=plans, ref_mode=self.cfg['reference_price'],
+            awaiting=self.st.get('awaiting'), resell_min=int(self.cfg['notify'].get('resell_after_skip_min', 30)))

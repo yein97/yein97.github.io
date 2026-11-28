@@ -107,7 +107,7 @@ a{color:var(--dn)}
 <script>
 'use strict';
 // 이 화면은 data 브랜치의 JSON 을 읽어서 보여 주기만 한다. 신호 판단은 GitHub Actions 의 엔진이 한다.
-const LS = { snap: 'soxl-sig-snap-v1', token: 'soxl-sig-gh-token', topic: 'soxl-sig-ntfy-topic' };
+const LS = { snap: 'soxl-sig-snap-v1', topic: 'soxl-sig-ntfy-topic', sent: 'soxl-sig-sent-v1' };
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { } },
@@ -120,7 +120,7 @@ const BACKTEST = { net: 8456726, wins: 26, trades: 31, mdd: -0.1115 };
 // 미리보기용: ?data=./폴더/ 를 주면 같은 사이트의 그 폴더에서 JSON 을 읽는다 (다른 사이트 주소는 받지 않음)
 const LOCAL_DATA = (() => { const d = new URLSearchParams(location.search).get('data'); return d && /^\.\/[\w\-\/]*\/$/.test(d) ? d : null; })();
 const R = { cfg: null, st: null, trades: null, eq: null, sha: null, fetchedAt: 0, err: null, rate: false, busy: false,
-  plan: 'final', open: {}, form: { action: '매수 체결', symbol: 'SOXS', price: '', qty: '' }, sending: false, pending: false };
+  plan: 'final', open: {}, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '' }, sending: false, pending: false, focusKey: null };
 
 // ---------- 형식 ----------
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -209,6 +209,7 @@ function header() {
     const p = v.plans.final, pos = p.pos;
     if (pos) chips.push(pos.mode === 'ext' ? '<span class="chip ext">연장 모드</span>' : '<span class="chip hold">보유</span>');
     else chips.push(p.pend && p.pend.kind === 'entry' ? '<span class="chip hold">매수 대기</span>' : '<span class="chip">대기</span>');
+    if (awaiting()) chips.push('<span class="chip ext">응답 대기</span>');
     if (R.st.paused) chips.push('<span class="chip bad">일시정지</span>');
     chips.push(isStale(v) || engineStale() ? '<span class="chip bad">데이터 지연</span>' : `<span class="chip ${sessionNow(v) === 'closed' ? '' : 'ok'}">${SESS[sessionNow(v)]}</span>`);
   }
@@ -349,24 +350,57 @@ function tradesCard() {
 
 function det(id, title, body) { return `<section class="card"><details id="${id}" ${R.open[id] ? 'open' : ''}><summary>${title}</summary><div class="sub">${body}</div></details></section>`; }
 
+// ---------- 알림 버튼·직접 입력 (ntfy 명령 토픽으로 보냄 → 엔진이 1분 안에 반영) ----------
+function sentMap() { try { return JSON.parse(store.get(LS.sent) || '{}'); } catch (e) { return {}; } }
+function markSent(key, what) { const m = sentMap(); m[key] = { what, at: now() }; const ks = Object.keys(m); for (const k of ks.slice(0, Math.max(0, ks.length - 50))) delete m[k]; store.set(LS.sent, JSON.stringify(m)); }
+function awaiting() {
+  const a = R.st && (R.st.awaiting || (R.st.view && R.st.view.awaiting));
+  if (!a || now() - a.created > 24 * 3600) return null;
+  if (R.st.responses && R.st.responses[a.key]) return null;
+  return a;
+}
+function linkNote() {
+  return store.get(LS.topic) ? '' : '<p class="warnbox small">이 폰이 아직 연결되지 않았어요. 아무 알림이나 한 번 눌러 이 화면을 열면 자동으로 연결돼요. (아래 "알림 받기"에 토픽을 넣어도 돼요.)</p>';
+}
+function awaitingCard() {
+  const a = awaiting(); if (!a) return '';
+  const buy = a.typ === 'buy', sent = sentMap()[a.key], f = R.form;
+  const word = buy ? '샀어요' : '팔았어요';
+  return `<section class="card act" id="await"><h2>알림에 답해 주세요</h2>
+    <div class="big">${esc(a.title)}</div>
+    <p class="small muted">${both(a.created)} 알림 · 버튼을 안 누르면 ${buy ? '산' : '판'} 것으로 봐요.</p>
+    ${sent ? `<p class="okbox small">"${esc(sent.what)}"를 보냈어요 (${dur(now() - sent.at)} 전). 엔진이 반영하면 이 칸이 사라져요.</p>` : ''}
+    ${linkNote()}
+    <div class="row"><button class="btn go" data-act="resp" data-v="done">그대로 ${word}</button>
+      <button class="btn" data-act="resp" data-v="skip">${buy ? '건너뛰기 (안 샀어요)' : '건너뛰기 (계속 보유)'}</button></div>
+    <details id="d-diff" ${R.open['d-diff'] || R.focusKey === a.key ? 'open' : ''}><summary>다르게 했어요</summary><div class="sub">
+      <div class="row"><label>실제 ${buy ? '매수' : '매도'}가 (달러)<input id="f-dpx" inputmode="decimal" autocomplete="off" value="${esc(f.dpx)}" placeholder="${px(a.px)}"></label>
+      ${buy ? `<label>실제 수량 (주)<input id="f-dq" inputmode="numeric" autocomplete="off" value="${esc(f.dq)}" placeholder="${a.q}"></label>` : ''}</div>
+      <button class="btn go" data-act="resp-diff">이 값으로 보내기</button></div></details></section>`;
+}
 function inputCard() {
-  const repo = R.cfg.repo, token = store.get(LS.token), f = R.form;
-  const wf = `https://github.com/${repo}/actions/workflows/manual.yml`;
-  const form = token ? `<div class="row"><label>무엇을<select id="f-action">${['매수 체결', '매도 완료', '보유 초기화', '일시정지', '재개'].map(a => `<option ${f.action === a ? 'selected' : ''}>${a}</option>`).join('')}</select></label>
-      <label>종목<select id="f-symbol">${SYM.map(s => `<option ${f.symbol === s ? 'selected' : ''}>${s}</option>`).join('')}</select></label></div>
-    <div class="row"><label>체결가 (달러)<input id="f-price" inputmode="decimal" autocomplete="off" value="${esc(f.price)}" placeholder="예: 53.40"></label>
-      <label>수량 (주)<input id="f-qty" inputmode="numeric" autocomplete="off" value="${esc(f.qty)}" placeholder="예: 70"></label></div>
-    <button class="btn go" data-act="send" ${R.sending ? 'disabled' : ''}>${R.sending ? '보내는 중…' : '보내기'}</button>
-    <button class="btn" data-act="token-del">이 기기에서 토큰 지우기</button>`
-    : `<label>GitHub 토큰 (fine-grained, 이 저장소의 Actions 쓰기 권한만)<input id="f-token" type="password" autocomplete="off" placeholder="github_pat_…"></label>
-    <button class="btn" data-act="token-save">이 기기에만 저장</button>`;
-  return det('d-input', '실제 체결 입력', `
-    <p>실제로 산 가격·수량을 알려 주면 이후 판단(+5%, −12%, −6%, 연장 규칙)을 그 값으로 해요. 1~2분 안에 반영되고 알림으로 확인을 보내요.</p>
-    <h3 style="margin:0;font-size:16px">방법 1 · GitHub 앱/웹 (추천)</h3>
-    <ol class="steps"><li><a href="${wf}" target="_blank" rel="noopener">Actions → manual</a> 열기</li><li><b>Run workflow</b> → 무엇을/종목/체결가/수량 입력 → 실행</li></ol>
-    <h3 style="margin:0;font-size:16px">방법 2 · 이 화면에서 바로</h3>
-    <p class="warnbox small">위험: 토큰은 이 기기 브라우저 저장소에만 두고 저장소에는 절대 올리지 않아요. 그래도 폰을 잃어버리거나 다른 사람이 이 브라우저를 쓰면 이 저장소의 Actions를 실행할 수 있어요. 권한은 <b>이 저장소 하나 · Actions 읽기/쓰기</b>만 주고, 만료일을 짧게 잡으세요. 공개 저장소라 입력한 체결가·수량은 실행 기록에 공개돼요.</p>
-    ${form}`);
+  const p = R.st.view.plans.final, pos = p.pos, f = R.form, paused = R.st.paused;
+  const cmds = (R.st.commands || []).slice(-6).reverse().map(c => `<div class="it"><div class="small muted">${both(c.applied_at)}</div><div class="small">${esc(c.result)}</div></div>`).join('');
+  const own = pos ? `
+    <h3 style="margin:0;font-size:16px">${SYM[pos.j]} ${pos.q}주 @ $${px(pos.px)} 보유 중</h3>
+    <div class="row"><label>체결가 고치기 (달러)<input id="f-px" inputmode="decimal" autocomplete="off" value="${esc(f.px)}" placeholder="${px(pos.px)}"></label>
+      <label>수량 고치기 (주)<input id="f-q" inputmode="numeric" autocomplete="off" value="${esc(f.q)}" placeholder="${pos.q}"></label></div>
+    <button class="btn" data-act="in-fix">체결가·수량 고치기</button>
+    <div class="row"><label>직접 판 가격 (달러, 비우면 최근가)<input id="f-spx" inputmode="decimal" autocomplete="off" value="${esc(f.spx)}"></label></div>
+    <button class="btn" data-act="in-sell">직접 팔았어요 (전부)</button>`
+    : `
+    <h3 style="margin:0;font-size:16px">신호 없이 직접 샀을 때</h3>
+    <div class="row"><label>종목<select id="f-sym">${SYM.map(x => `<option ${f.sym === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label>체결가 (달러)<input id="f-px" inputmode="decimal" autocomplete="off" value="${esc(f.px)}" placeholder="예: 53.40"></label>
+      <label>수량 (주)<input id="f-q" inputmode="numeric" autocomplete="off" value="${esc(f.q)}" placeholder="예: 70"></label></div>
+    <button class="btn" data-act="in-buy">직접 샀어요</button>`;
+  return det('d-input', '직접 입력 · 일시정지', `
+    <p class="small">여기서 보낸 내용은 엔진이 1분 안에 반영하고 [반영] 알림으로 알려 줘요. 장 시간이 아니면 최대 4시간 뒤에 반영돼요.</p>
+    ${linkNote()}${own}
+    <div class="row"><button class="btn" data-act="${paused ? 'resume' : 'pause'}">${paused ? '알림 다시 켜기 (재개)' : '알림 잠시 끄기 (일시정지)'}</button>
+      ${pos ? '<button class="btn" data-act="reset">보유 없음으로 초기화</button>' : ''}</div>
+    ${cmds ? `<h3 style="margin:0;font-size:16px">최근 반영</h3><div class="log">${cmds}</div>` : ''}
+    <p class="small muted">GitHub 앱의 Actions → manual 로도 같은 입력을 할 수 있어요.</p>`);
 }
 
 function ntfyCard() {
@@ -376,7 +410,8 @@ function ntfyCard() {
       <li>ntfy 앱 <b>+</b> → 토픽 이름 입력 → <b>Subscribe</b>. 토픽은 저장소 Secret <code>NTFY_TOPIC</code>에 넣은 이름이에요(공개 화면에는 표시하지 않아요).</li>
       <li>테스트 알림을 받아 보려면 <code>NTFY_TOPIC_TEST</code>의 이름도 구독하고, Actions → <b>notify-test</b>를 실행하세요.</li>
       <li>아이폰은 설정 → 집중 모드(수면·방해금지) → 허용된 앱에 ntfy를 넣어 두면 밤에도 울려요.</li></ol>
-    <label>토픽 이름 (이 기기에만 저장, 복사용)<input id="f-topic" autocomplete="off" value="${esc(topic)}" placeholder="soxl-…"></label>
+    <p class="small">${topic ? '<b class="up">이 폰은 연결됐어요.</b> 버튼과 직접 입력을 쓸 수 있어요.' : '알림을 한 번 눌러 이 화면을 열면 자동으로 연결돼요.'}</p>
+    <label>알림 토픽 (이 폰에만 저장, 연결·복사용)<input id="f-topic" autocomplete="off" value="${esc(topic)}" placeholder="soxl-…"></label>
     <div class="row"><button class="btn" data-act="topic-save">저장</button>${topic ? `<button class="btn" data-act="topic-copy">복사</button><a class="btn" href="https://ntfy.sh/${encodeURIComponent(topic)}" target="_blank" rel="noopener">ntfy 웹에서 열기</a>` : ''}</div>
     <p class="small muted">알림을 누르면 이 화면이 열려요. 크롬 메뉴 → <b>홈 화면에 추가</b>(아이폰 사파리는 공유 → 홈 화면에 추가)로 앱처럼 쓸 수 있어요.</p>`);
 }
@@ -414,38 +449,71 @@ function render() {
     app.innerHTML = header() + (R.err ? `<p class="warnbox">${esc(R.err)}</p>` : '<p class="muted">불러오는 중…</p>') + footer();
     return;
   }
-  app.innerHTML = [header(), banners(), statusCard(), todayCard(), chartCard(), alertsCard(), tradesCard(), inputCard(), ntfyCard(), settingsCard(), footer()].join('');
+  app.innerHTML = [header(), banners(), awaitingCard(), statusCard(), inputCard(), todayCard(), chartCard(), alertsCard(), tradesCard(), ntfyCard(), settingsCard(), footer()].join('');
+  if (R.focusKey) { const el = document.getElementById('await'); if (el) el.scrollIntoView(); R.focusKey = null; }
 }
 
 // ---------- 동작 ----------
-async function sendInput() {
-  const token = store.get(LS.token), f = R.form;
-  if (f.action === '매수 체결' && !(+f.price > 0 && +f.qty > 0)) { toast('매수 체결에는 체결가와 수량이 필요해요'); return; }
-  R.sending = true; render();
+async function sendCmd(obj, what) {
+  const topic = store.get(LS.topic);
+  if (!topic) { toast('먼저 이 폰을 연결해 주세요: 아무 알림이나 한 번 눌러 이 화면을 여세요'); return false; }
+  if (R.sending) return false;
+  R.sending = true;
   try {
-    const r = await fetch(`https://api.github.com/repos/${R.cfg.repo}/actions/workflows/manual.yml/dispatches`, {
-      method: 'POST', headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
-      body: JSON.stringify({ ref: 'main', inputs: { action: f.action, symbol: f.symbol, price: String(f.price || ''), qty: String(f.qty || '') } }) });
-    if (r.status === 204) { toast('보냈어요. 1~2분 안에 반영되고 알림이 와요.'); R.form.price = ''; R.form.qty = ''; }
-    else toast(r.status === 401 || r.status === 403 ? '토큰 권한을 확인해 주세요 (' + r.status + ')' : '보내지 못했어요 (' + r.status + ')');
-  } catch (e) { toast('보내지 못했어요: 인터넷 연결을 확인해 주세요'); }
-  R.sending = false; render();
+    const r = await fetch(`${(R.cfg && R.cfg.notify && R.cfg.notify.server) || 'https://ntfy.sh'}/${encodeURIComponent(topic)}-cmd`,
+      { method: 'POST', body: JSON.stringify(Object.assign({ v: 1 }, obj)) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    toast(`"${what}" 보냈어요. 1분 안에 반영돼요 (장 밖이면 최대 4시간).`);
+    return true;
+  } catch (e) { toast('보내지 못했어요: 인터넷 연결을 확인해 주세요'); return false; }
+  finally { R.sending = false; }
 }
-document.addEventListener('click', e => {
+const val = id => { const el = document.getElementById(id); return el ? String(el.value || '').trim() : ''; };
+document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const act = b.dataset.act;
-  if (act === 'plan') { R.plan = b.dataset.v; render(); }
-  else if (act === 'send') sendInput();
-  else if (act === 'token-save') { const v = (document.getElementById('f-token').value || '').trim(); if (!/^(github_pat_|ghp_)/.test(v)) { toast('토큰 형식을 확인해 주세요'); return; } store.set(LS.token, v); document.activeElement.blur(); render(); toast('이 기기에만 저장했어요'); }
-  else if (act === 'token-del') { store.del(LS.token); render(); toast('토큰을 지웠어요'); }
-  else if (act === 'topic-save') { store.set(LS.topic, (document.getElementById('f-topic').value || '').trim()); document.activeElement.blur(); render(); toast('저장했어요'); }
+  const act = b.dataset.act, a = awaiting(), pos = R.st && R.st.view.plans.final.pos;
+  if (act === 'plan') { R.plan = b.dataset.v; render(); return; }
+  if (act === 'resp' && a) {
+    const done = b.dataset.v === 'done', what = done ? (a.typ === 'buy' ? '그대로 샀어요' : '그대로 팔았어요') : '건너뛰기';
+    if (await sendCmd({ a: b.dataset.v, k: a.key }, what)) { markSent(a.key, what); render(); }
+  } else if (act === 'resp-diff' && a) {
+    const p = +val('f-dpx'), q = Math.floor(+val('f-dq'));
+    if (!(p > 0)) { toast('실제 가격을 넣어 주세요'); return; }
+    if (a.typ === 'buy' && !(q > 0)) { toast('실제 수량을 넣어 주세요'); return; }
+    const obj = a.typ === 'buy' ? { a: 'buy', k: a.key, sym: a.sym, px: String(p), q: String(q) } : { a: 'sell', k: a.key, px: String(p) };
+    if (await sendCmd(obj, '다르게 했어요')) { markSent(a.key, '다르게 했어요'); R.form.dpx = ''; R.form.dq = ''; render(); }
+  } else if (act === 'in-buy') {
+    const p = +val('f-px'), q = Math.floor(+val('f-q')), sym = val('f-sym') || R.form.sym;
+    if (!(p > 0 && q > 0)) { toast('체결가와 수량을 넣어 주세요'); return; }
+    if (await sendCmd({ a: 'buy', sym, px: String(p), q: String(q) }, `${sym} ${q}주 직접 샀어요`)) { R.form.px = ''; R.form.q = ''; render(); }
+  } else if (act === 'in-fix' && pos) {
+    const p = +(val('f-px') || pos.px), q = Math.floor(+(val('f-q') || pos.q));
+    if (!(p > 0 && q > 0)) { toast('체결가와 수량을 확인해 주세요'); return; }
+    if (await sendCmd({ a: 'buy', sym: SYM[pos.j], px: String(p), q: String(q) }, '체결가·수량 고치기')) { R.form.px = ''; R.form.q = ''; render(); }
+  } else if (act === 'in-sell' && pos) {
+    const p = val('f-spx');
+    if (p && !(+p > 0)) { toast('가격을 확인해 주세요'); return; }
+    if (confirm(`${SYM[pos.j]} ${pos.q}주를 판 것으로 기록할까요?`) && await sendCmd({ a: 'sell', px: p }, '직접 팔았어요')) { R.form.spx = ''; render(); }
+  } else if (act === 'pause' || act === 'resume') {
+    await sendCmd({ a: act }, act === 'pause' ? '일시정지' : '재개');
+  } else if (act === 'reset') {
+    if (confirm('보유를 없음으로 초기화할까요? (대기 중인 주문도 지워요)')) await sendCmd({ a: 'reset' }, '보유 초기화');
+  } else if (act === 'topic-save') { store.set(LS.topic, val('f-topic')); document.activeElement.blur(); render(); toast('저장했어요'); }
   else if (act === 'topic-copy') { navigator.clipboard.writeText(store.get(LS.topic) || '').then(() => toast('복사했어요. ntfy 앱에 붙여넣으세요.'), () => toast('복사하지 못했어요')); }
 });
 document.addEventListener('input', e => {
-  const m = { 'f-action': 'action', 'f-symbol': 'symbol', 'f-price': 'price', 'f-qty': 'qty' }[e.target.id];
+  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq' }[e.target.id];
   if (m) R.form[m] = e.target.value;
 });
-document.addEventListener('change', e => { const m = { 'f-action': 'action', 'f-symbol': 'symbol' }[e.target.id]; if (m) R.form[m] = e.target.value; });
+document.addEventListener('change', e => { if (e.target.id === 'f-sym') R.form.sym = e.target.value; });
+// 알림을 누르면 #t=토픽(&in=신호) 로 열린다 → 이 폰에 저장하고 주소에서는 지운다
+(function pair() {
+  if (!location.hash) return;
+  const h = new URLSearchParams(location.hash.slice(1)), t = h.get('t'), k = h.get('in');
+  if (t && /^[A-Za-z0-9_-]{8,64}$/.test(t)) { store.set(LS.topic, t); R.paired = true; }
+  if (k) { R.focusKey = k; R.open['d-diff'] = true; }
+  history.replaceState(null, '', location.pathname + location.search);
+})();
 document.addEventListener('toggle', e => { if (e.target.tagName === 'DETAILS' && e.target.id) R.open[e.target.id] = e.target.open; }, true);
 document.addEventListener('focusout', () => setTimeout(() => { if (R.pending) render(); }, 50));
 document.addEventListener('visibilitychange', () => { if (!document.hidden && now() - R.fetchedAt > 30) refresh(); });
@@ -456,6 +524,7 @@ setInterval(() => { if (!document.hidden) render(); }, 60 * 1000);
 loadSnap();
 render();
 refresh(true);
+if (R.paired) setTimeout(() => toast('이 폰이 연결됐어요. 알림 버튼과 직접 입력을 쓸 수 있어요.'), 800);
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
 </script>
 </body>

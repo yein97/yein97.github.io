@@ -190,11 +190,13 @@ class Strategy:
                         kind = 'floor'
                     elif p.trail and (1 + r) <= (1 + A['pk']) * (1 - p.trail) + EPS:
                         kind = 'trail'
+                if kind and A.get('snooze', {}).get(kind, 0) > b.t:
+                    kind = None     # 내가 [건너뛰기]한 매도 조건: 정한 시간(30분)까지는 다시 알리지 않음
                 if kind:
                     self.pend = dict(kind=kind, target=target, sig=b.t)
                     est = A['q'] * b.close[j] * (1 - s) * (1 - p.fee)
                     ev.append(dict(type='sell_signal', j=j, t=b.t, kind=kind, close=b.close[j], r=r, px=A['px'], q=A['q'],
-                                   est_pnl=est - A['cost'], cost=A['cost']))
+                                   est_pnl=est - A['cost'], cost=A['cost'], again=kind in A.get('skipped', [])))
             else:
                 prev = ctx.ref_close(b.date)
                 if prev is not None:
@@ -220,7 +222,8 @@ class Strategy:
         pnl = proceeds - A['cost']
         tr = dict(etf=SYMBOLS[A['j']], j=A['j'], sig_t=A['sig'], fill_t=A['ft'], exit_sig_t=exit_sig, exit_t=exit_t,
                   entry_px=A['px'], exit_px=price, shares=A['q'], cost=A['cost'], proceeds=proceeds, pnl_usd=pnl,
-                  pnl_krw=pnl * self.p.fx, ret=proceeds / A['cost'] - 1, reason=kind, src=A.get('src', 'model'))
+                  pnl_krw=pnl * self.p.fx, ret=proceeds / A['cost'] - 1, reason=kind, src=A.get('src', 'model'),
+                  mode=A.get('mode', 'base'), pk=A.get('pk', 0.0))
         self.trades.append(tr)
         return tr
 
@@ -266,6 +269,70 @@ class Strategy:
         self.pos = None
         self.pend = None
         return tr
+
+    # ----- 알림 버튼: [그대로 했어요] / [건너뛰기] -----
+    def respond(self, typ: str, j: int, sig_t: int, action: str, date: str, snooze_sec: int = 1800) -> tuple:
+        """typ: 'buy'|'sell', action: 'done'|'skip'. → (결과 문구, 상태가 바뀌었는지)
+        버튼을 누르지 않으면 규칙대로(한 것으로) 진행한다. 건너뛰면 내 실제 상태에 맞게 되돌린다."""
+        sym = SYMBOLS[j]
+        old = '지난 신호라 바뀐 것이 없어요'
+        if typ == 'buy':
+            pend_hit = self.pend is not None and self.pend['kind'] == 'entry' and self.pend['sig'] == sig_t
+            pos_hit = self.pos is not None and self.pos['sig'] == sig_t and self.pos['j'] == j
+            tr = next((x for x in reversed(self.trades) if x['sig_t'] == sig_t and x['j'] == j), None)
+            if action == 'done':
+                if pend_hit:
+                    self.pend['confirmed'] = True
+                    return f'{sym} 매수 확인 · 다음 5분봉 시가로 보유를 기록할게요', True
+                if pos_hit:
+                    self.pos['confirmed'] = True
+                    return f"{sym} {self.pos['q']}주 @ ${self.pos['px']:.2f} 보유 중으로 기록했어요", True
+                return ('이미 매도까지 끝난 신호라 바뀐 것이 없어요' if tr else old), False
+            if pend_hit:
+                self.pend = None
+                self.used.add((date, j))
+                return f'{sym} 매수 건너뜀 · 보유 없음 그대로예요. 오늘 {sym} 매수 신호는 더 보내지 않아요', True
+            if pos_hit:
+                self.cash += self.pos['cost']
+                self.pos, self.pend = None, None
+                return f'{sym} 매수 건너뜀 · 보유 없음으로 되돌렸어요. 오늘 {sym} 매수 신호는 더 보내지 않아요', True
+            if tr is not None and self.pos is None:
+                self.cash -= tr['pnl_usd']
+                self.trades.remove(tr)
+                return f'{sym} 매수 건너뜀 · 그 거래를 기록에서 뺐어요', True
+            return old, False
+        pend_hit = self.pend is not None and self.pend['kind'] != 'entry' and self.pend['sig'] == sig_t
+        tr = next((x for x in reversed(self.trades) if x['exit_sig_t'] == sig_t and x['j'] == j), None)
+        if action == 'done':
+            if pend_hit:
+                self.pend['confirmed'] = True
+                return f'{sym} 매도 확인 · 다음 5분봉 시가로 매도를 기록할게요', True
+            if tr is not None:
+                return f"{sym} {tr['shares']}주 매도 완료로 기록돼 있어요", False
+            return old, False
+        snooze = f'{sym} 매도 건너뜀 · 계속 보유해요. 매도 조건이 계속 맞으면 {snooze_sec // 60}분 뒤 다시 알려 드려요'
+        if pend_hit:
+            kind = self.pend['kind']
+            self.pend = None
+            self._snooze(kind, sig_t + snooze_sec)
+            return snooze, True
+        if tr is not None and self.trades and tr is self.trades[-1] and self.pos is None:
+            self.pos = dict(j=tr['j'], q=tr['shares'], cost=tr['cost'], px=tr['entry_px'], ft=tr['fill_t'], sig=tr['sig_t'],
+                            mode=tr.get('mode', 'base'), pk=tr.get('pk', 0.0), src=tr.get('src', 'model'))
+            self.cash -= tr['proceeds']
+            self.trades.pop()
+            if self.pend is not None and self.pend['kind'] == 'entry':
+                self.pend = None
+            self._snooze(tr['reason'], sig_t + snooze_sec)
+            return snooze, True
+        if tr is not None:
+            return '이미 다음 거래가 진행 중이라 되돌리지 못했어요. 앱에서 보유를 직접 입력해 주세요', False
+        return old, False
+
+    def _snooze(self, kind: str, until: int) -> None:
+        self.pos.setdefault('snooze', {})[kind] = until
+        if kind not in self.pos.setdefault('skipped', []):
+            self.pos['skipped'].append(kind)
 
     def reset_position(self) -> None:
         """보유 상태 초기화: 모델 보유를 없었던 일로 하고(매수 금액을 현금으로 되돌림) 대기 주문을 지운다."""

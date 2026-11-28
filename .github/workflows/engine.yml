@@ -7,6 +7,7 @@ on:
   schedule:
     - cron: '7,37 7-23 * * 1-5'   # 월~금 UTC 07~23시 = ET 03시 이후
     - cron: '7,37 0-1 * * 2-6'    # 화~토 UTC 00~01시 = ET 전날 저녁(애프터장)
+    - cron: '23 */4 * * *'        # 4시간마다: 장 밖 시간에 누른 알림 버튼·웹앱 입력 반영
   workflow_dispatch:
     inputs:
       reason:
@@ -29,8 +30,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: 거래 시간인지 확인
+      - name: 거래 시간인지(또는 반영할 입력이 있는지) 확인
         id: pre
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
         run: python3 engine/precheck.py "${{ github.event_name }}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-python@v7
