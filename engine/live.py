@@ -384,6 +384,9 @@ class LiveEngine:
         s = self.plans['final']
         key = cmd.get('k')
         sig = None
+        if key and str(key).startswith('test:'):
+            word = {'done': '그대로 했어요', 'skip': '건너뛰기'}.get(act, act)
+            return f'테스트 버튼 "{word}"이 잘 들어왔어요 · 보유는 바뀌지 않아요'
         if key:
             typ, ksym, ksig = str(key).split(':')
             if ksym not in SYMBOLS:

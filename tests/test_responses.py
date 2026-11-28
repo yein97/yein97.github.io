@@ -213,3 +213,14 @@ def test_engine_constructor_accepts_cmds(cal, cfg, tmp_path):
     from engine.store import DataDir
     e = LiveEngine(cfg, cal, DataDir(str(tmp_path)), None, CaptureNtfy(), log=lambda *a: None, cmds=FakeCmds())
     assert e.cmds is not None
+
+
+def test_test_button_changes_nothing(cal, cfg, tmp_path):
+    ntfy, cmds = CaptureNtfy(), FakeCmds()
+    eng = make_live(cal, cfg, tmp_path, D, 3, 40, ntfy)
+    eng.cmds = cmds
+    before = dict(eng.plans['final'].state())
+    cmds.post(dict(v=1, a='done', k='test:button:1'))
+    eng.tick()
+    assert eng.plans['final'].state()['pos'] == before['pos'] and eng.plans['final'].cash == before['cash']
+    assert any('테스트 버튼' in m['title'] for m in ntfy.sent if m['kind'] == 'control')
