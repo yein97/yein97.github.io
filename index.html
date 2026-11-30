@@ -199,7 +199,7 @@ function isStale(v) {
   const lim = (R.cfg ? R.cfg.engine.stale_data_minutes : 10) * 60 + 90;
   return (a == null || a > lim) && since > lim;
 }
-function engineStale() { const hb = R.st && R.st.engine && R.st.engine.heartbeat_at; const v = R.st.view; return sessionNow(v) !== 'closed' && (!hb || now() - hb > 8 * 60); }
+function engineStale() { const hb = R.st && R.st.engine && R.st.engine.heartbeat_at; const v = R.st.view; return sessionNow(v) !== 'closed' && (!hb || now() - hb > ((R.cfg && R.cfg.engine.commit_every_minutes) || 10) * 60 + 6 * 60); }   // 엔진은 할 일이 없으면 10분마다 저장 → 16분 넘게 없을 때만 경고
 function rules() { const r = R.cfg.rules, c = R.cfg.costs; return { tp: r.take_profit, sl: r.stop_loss, tp2: r.extended.take_profit, floor: r.extended.floor, trail: r.extended.trail, early: r.early_stop, rise: r.entry_rise, fee: c.fee_per_side, sr: c.slippage_regular, se: c.slippage_extended }; }
 
 // ---------- 화면 ----------
