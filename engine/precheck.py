@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 def in_window(now: datetime) -> bool:
     et = now.astimezone(ZoneInfo('America/New_York'))
     m = et.hour * 60 + et.minute
-    return et.weekday() < 5 and 3 * 60 <= m <= 20 * 60
+    return et.weekday() < 5 and 2 * 60 <= m <= 20 * 60   # 02:00 ET 부터 띄워 03:25 시작을 기다림 (예약 지연 대비)
 
 
 def pending_commands(topic: str, server: str = 'https://ntfy.sh') -> bool:

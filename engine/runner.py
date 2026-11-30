@@ -1,7 +1,7 @@
 """GitHub Actions 에서 도는 긴 실행 루프.
 
 - 1분마다 tick (매분 5초에 시작 → 봉이 끝나고 약 65초 뒤 처리)
-- 거래일 03:25 ~ 애프터 종료+5분(ET)만 돈다. 시작이 40분 안이면 기다리고, 아니면 바로 끝낸다.
+- 거래일 03:25 ~ 애프터 종료+5분(ET)만 돈다. 시작이 100분 안이면 기다리고(예약 지연 대비), 아니면 바로 끝낸다.
 - 작업 시간 상한(6시간)보다 짧게(기본 345분) 끝내고 다음 실행을 직접 띄운다(workflow_dispatch).
 - 상태가 바뀌면(새 봉·입력) 또는 10분마다 data 브랜치에 커밋한다.
 - 하루 한 번 워크플로 '사용' API 를 불러 60일 비활성 정책에 대비한다.
@@ -19,7 +19,7 @@ from .store import DataDir, Git
 from .timeutil import both, et_date, et_epoch
 from .yahoo import Yahoo
 
-WAIT_MAX = 40 * 60
+WAIT_MAX = 100 * 60   # GitHub 예약 시작이 1시간 넘게 늦을 때가 있어 일찍 띄워 기다린다
 
 
 def window(cal, cfg: dict, now: float):

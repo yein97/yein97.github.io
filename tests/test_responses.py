@@ -241,3 +241,17 @@ def test_live_fx_is_stored(cal, cfg, tmp_path):
     assert eng.st['fx']['rate'] == 1333.9
     eng.save()
     assert eng.st['view']['fx']['rate'] == 1333.9
+
+
+def test_engine_starts_early_enough_for_cron_delays(cal, cfg):
+    """GitHub 예약이 늦게 시작해도 03:25 ET 전에 엔진이 떠서 기다리도록: 02:07 ET 예약도 실행, 최대 100분 대기."""
+    import sys
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from engine.runner import WAIT_MAX, window
+    sys.path.insert(0, 'engine')
+    import precheck
+    mon_0207 = datetime(2026, 11, 30, 2, 7, tzinfo=ZoneInfo('America/New_York'))
+    assert precheck.should_run('schedule', mon_0207, '')
+    kind, at = window(cal, cfg, mon_0207.timestamp())
+    assert kind == 'wait' and at - mon_0207.timestamp() <= WAIT_MAX
