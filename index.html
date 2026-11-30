@@ -360,7 +360,12 @@ function awaiting() {
   return a;
 }
 function linkNote() {
-  return store.get(LS.topic) ? '' : '<p class="warnbox small">이 폰이 아직 연결되지 않았어요. 아무 알림이나 한 번 눌러 이 화면을 열면 자동으로 연결돼요. (아래 "알림 받기"에 토픽을 넣어도 돼요.)</p>';
+  if (store.get(LS.topic)) return '';
+  return `<div class="warnbox small" style="display:flex;flex-direction:column;gap:8px">
+    <span>이 폰(이 앱)이 아직 연결되지 않았어요. ntfy 앱에서 구독 중인 <b>알림 토픽 이름</b>(soxl-로 시작)을 붙여넣고 [연결]을 눌러 주세요.
+    아이폰은 홈 화면 앱과 사파리가 따로 저장해서, 홈 화면 앱에서도 한 번 연결해야 해요.</span>
+    <div class="row"><input id="f-link" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="soxl-…" style="flex:2 1 160px">
+      <button class="btn go" data-act="link-save" style="flex:1 1 80px">연결</button></div></div>`;
 }
 function awaitingCard() {
   const a = awaiting(); if (!a) return '';
@@ -589,6 +594,10 @@ document.addEventListener('click', async e => {
     await sendCmd({ a: act }, act === 'pause' ? '일시정지' : '재개');
   } else if (act === 'reset') {
     if (confirm('보유를 없음으로 초기화할까요? (대기 중인 주문도 지워요)')) await sendCmd({ a: 'reset' }, '보유 초기화');
+  } else if (act === 'link-save') {
+    const t = val('f-link').replace(/^https?:\/\/ntfy\.sh\//, '').replace(/[^A-Za-z0-9_-]/g, '');
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(t)) { toast('토픽 이름을 확인해 주세요 (soxl-로 시작)'); return; }
+    store.set(LS.topic, t); if (document.activeElement) document.activeElement.blur(); render(); toast('연결됐어요. 이제 버튼과 직접 입력을 쓸 수 있어요.');
   } else if (act === 'topic-save') { store.set(LS.topic, val('f-topic')); document.activeElement.blur(); render(); toast('저장했어요'); }
   else if (act === 'topic-copy') { navigator.clipboard.writeText(store.get(LS.topic) || '').then(() => toast('복사했어요. ntfy 앱에 붙여넣으세요.'), () => toast('복사하지 못했어요')); }
 });
