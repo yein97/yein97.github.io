@@ -107,7 +107,7 @@ a{color:var(--dn)}
 <script>
 'use strict';
 // 이 화면은 data 브랜치의 JSON 을 읽어서 보여 주기만 한다. 신호 판단은 GitHub Actions 의 엔진이 한다.
-const LS = { snap: 'soxl-sig-snap-v1', topic: 'soxl-sig-ntfy-topic', sent: 'soxl-sig-sent-v1' };
+const LS = { snap: 'soxl-sig-snap-v1', topic: 'soxl-sig-ntfy-topic', sent: 'soxl-sig-sent-v1', mprice: 'soxl-sig-mprice-v1' };
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) { } },
@@ -229,11 +229,28 @@ function banners() {
   return out.join('');
 }
 
+function manualPrice() {
+  try { const m = JSON.parse(store.get(LS.mprice) || 'null'); if (m && m.price && now() - m.at < 12 * 3600) return m; } catch (e) { }
+  return null;
+}
+function priceNow(v) {
+  const lb = v.last_bar, lbT = lb ? lb.t + 300 : 0, mp = manualPrice();
+  if (mp && mp.at > lbT) return { price: mp.price, manual: true, input: mp.input, at: mp.at };
+  return lb ? { price: lb.close, manual: false, at: lbT, reg: lb.reg, t: lb.t } : null;
+}
+function priceNote(pn, sym) {
+  if (!pn) return '';
+  return pn.manual ? `직접 넣은 값${pn.input !== sym ? '으로 추정' : ''} · ${dur(now() - pn.at)} 전` : `${barLabel(pn.t)} 마지막 시세`;
+}
+function staleNote(pn) {
+  if (!pn || pn.manual || now() - pn.at < 15 * 60) return '';
+  return `<p class="warnbox small">위 가격·손익은 마지막 시세(${barLabel(pn.t)}) 기준이에요. 데이마켓·주말에는 엔진이 시세를 못 봐요. 지금 손익은 아래 "가격 직접 넣기"에 토스 가격을 넣으면 바로 바뀌어요.</p>`;
+}
 function statusCard() {
   const v = R.st.view, p = v.plans.final, pos = p.pos, k = rules(), lb = v.last_bar;
   if (pos) {
-    const j = pos.j, last = lb ? lb.close[j] : pos.px, r = last / pos.px - 1;
-    const s = lb && lb.reg ? k.sr : k.se, fx = R.cfg.fx_krw_per_usd;
+    const pn = priceNow(v), j = pos.j, last = pn ? pn.price[j] : pos.px, r = last / pos.px - 1;
+    const s = pn && !pn.manual && pn.reg ? k.sr : k.se, fx = R.cfg.fx_krw_per_usd;
     const pnl = (pos.q * last * (1 - s) * (1 - k.fee) - pos.cost) * fx;
     const ext = pos.mode === 'ext';
     const lo = -k.sl, hi = ext ? k.tp2 : k.tp, at = x => Math.max(0, Math.min(100, (x - lo) / (hi - lo) * 100));
@@ -260,16 +277,17 @@ function statusCard() {
     return `<section class="card act"><h2>지금 상태 · ${ext ? '보유 (연장 모드)' : '보유'}</h2>
       <div class="big">${SYM[j]} ${pos.q}주 · <span class="${cls(r)}">${pct(r)}</span></div>
       <dl class="kv"><dt>체결가 ${pos.src === 'actual' ? '(실제 입력)' : '(모델)'}</dt><dd>${px(pos.px)}</dd>
-        <dt>최근 가격</dt><dd>${px(last)}<br><span class="muted small">${lb ? barLabel(lb.t) : ''}</span></dd>
-        <dt>모델 손익</dt><dd class="${cls(pnl)}">${krw(pnl)}</dd><dt>체결 시각</dt><dd>${both(pos.ft).replace(' · ', '<br>')}</dd></dl>
+        <dt>지금 가격</dt><dd>${px(last)}<br><span class="muted small">${priceNote(pn, SYM[j])}</span></dd>
+        <dt>손익<br><span class="small">지금 팔면 (수수료·체결 비용 뺀 값)</span></dt><dd class="${cls(pnl)}">${krw(pnl)}</dd><dt>체결 시각</dt><dd>${both(pos.ft).replace(' · ', '<br>')}</dd></dl>
       <div class="gauge" role="img" aria-label="현재 수익률 ${pct(r)}">${zones}
         ${ticks.map(([x, l, c]) => `<span class="tk ${c === 'hi' ? 'hi' : ''} ${at(x) <= 0 ? 'l' : at(x) >= 100 ? 'r' : ''}" style="left:${at(x)}%">${l}</span>`).join('')}
         <span class="mk" style="left:${at(r)}%"></span></div>
-      <ul class="rows">${rows.join('')}</ul>${pend}</section>`;
+      <ul class="rows">${rows.join('')}</ul>${pend}${staleNote(pn)}</section>`;
   }
   const ref = v.ref, line = v.entry_line;
+  const pn = priceNow(v);
   const boxes = SYM.map((s, j) => {
-    const last = lb ? lb.close[j] : null, chg = ref && last ? last / ref[j] - 1 : null;
+    const last = pn ? pn.price[j] : null, chg = ref && last ? last / ref[j] - 1 : null;
     const used = (p.used || []).includes(s);
     const fill = chg == null ? 0 : Math.max(0, Math.min(100, chg / k.rise * 100));
     return `<div class="pbox"><span class="sym">${s}</span><span class="price">${px(last)}</span>
@@ -282,7 +300,7 @@ function statusCard() {
   return `<section class="card"><h2>지금 상태 · 대기</h2>
     <div class="big">보유 없음 · 진입선(기준가 +${n100(k.rise)}%) 돌파를 기다려요</div>
     <div class="pgrid">${boxes}</div>${pend}
-    <p class="small muted">모델 현금 ${man(p.cash_krw)} · 매수하면 현금의 ${n100(R.cfg.rules.size_frac)}%를 써요. ${lb ? '최근 가격은 ' + barLabel(lb.t) + ' 봉 종가' : ''}</p></section>`;
+    <p class="small muted">모델 현금 ${man(p.cash_krw)} · 매수하면 현금의 ${n100(R.cfg.rules.size_frac)}%를 써요. ${pn ? '가격: ' + priceNote(pn, pn.input) : ''}</p>${staleNote(pn)}</section>`;
 }
 
 function todayCard() {
@@ -582,6 +600,7 @@ document.addEventListener('click', async e => {
     if (!(n > 0)) { toast('지금 가격을 넣어 주세요'); return; }
     const F = fxNow(), usd = unit === '원' ? n / F : n;
     R.manual = Object.assign(judgeManual(sym, usd), { fx: F, at: now() });
+    if (!R.manual.err) store.set(LS.mprice, JSON.stringify({ price: R.manual.price, input: sym, at: now(), fx: F }));
     if (document.activeElement) document.activeElement.blur();
     render();
   } else if (act === 'man-buy' && R.manual && R.manual.buy) {
