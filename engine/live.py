@@ -439,7 +439,7 @@ class LiveEngine:
                 raise ValueError('매수 체결가와 수량을 넣어 주세요')
             j = SYMBOLS.index(sym)
             keep = s.pos is not None and s.pos['j'] == j
-            s.set_actual_buy(j, price, q, int(now // 300 * 300))
+            s.set_actual_buy(j, price, q, int(now // 300 * 300), date=self.decision_session(now))
             if sig is not None and not keep:            # 알림의 '다르게 했어요': 그 신호의 체결로 본다
                 s.pos['ft'], s.pos['sig'] = sig + 300, sig
             if self.st.get('awaiting') and (key is None or self.st['awaiting'].get('key') == key):
@@ -463,10 +463,17 @@ class LiveEngine:
             return f"{tr['etf']} {tr['shares']}주 매도 기록 @ ${tr['exit_px']:.2f} · {N.krw(tr['pnl_krw'])}"
         raise ValueError(act)
 
+    def decision_session(self, now: float) -> str:
+        """지금 판단 기준이 되는 미국 거래일. 장(애프터)이 끝났거나 휴장이면 다음 거래일.
+        → 기준가 = 그 전 거래일 정규장 마지막 5분봉 종가, '오늘 이미 매수'도 그 거래일 기준."""
+        d = et_date(now)
+        if self.cal.is_session(d) and now <= self.cal.session_bounds(d)['post_end'] + self.cfg['engine']['window_end_after_post_min'] * 60:
+            return d
+        return self.cal.next_session(d)
+
     # ----- 화면용 요약 -----
     def update_view(self, now: float) -> None:
-        d = et_date(now)
-        sess_d = d if self.cal.is_session(d) else self.cal.next_session(d)
+        sess_d = self.decision_session(now)
         b = self.cal.session_bounds(sess_d)
         p = self.params['final']
         ref = self.market.ref_close(sess_d)

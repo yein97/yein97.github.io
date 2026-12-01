@@ -255,3 +255,30 @@ def test_engine_starts_early_enough_for_cron_delays(cal, cfg):
     assert precheck.should_run('schedule', mon_0207, '')
     kind, at = window(cal, cfg, mon_0207.timestamp())
     assert kind == 'wait' and at - mon_0207.timestamp() <= WAIT_MAX
+
+
+def test_after_close_view_rolls_to_next_session(cal, cfg, tmp_path):
+    """장(애프터)이 끝나면: 기준가 = 오늘 정규장 마지막 종가, '오늘 이미 매수'는 다음 거래일 기준(비어 있음)."""
+    eng = make_live(cal, cfg, tmp_path, '2026-11-24', 20, 30)      # 11/24(화) 20:30 ET = 애프터 끝난 뒤
+    eng.tick()                                                         # 그날 봉을 모두 처리한 상태
+    eng.plans['final'].used.add(('2026-11-24', 0))
+    eng.save()
+    v = eng.st['view']
+    assert v['session_date'] == '2026-11-25' and v['ref_date'] == '2026-11-24'
+    assert v['ref'] == list(eng.market.ref_close('2026-11-25'))
+    assert v['plans']['final']['used'] == []
+    eng.clock.t = et_epoch('2026-11-24', 19, 0)                       # 애프터 중에는 아직 오늘
+    eng.save()
+    assert eng.st['view']['session_date'] == '2026-11-24' and 'SOXL' in eng.st['view']['plans']['final']['used']
+
+
+def test_day_market_buy_counts_for_next_session(cal, cfg, tmp_path):
+    cmds = FakeCmds()
+    eng = make_live(cal, cfg, tmp_path, '2026-11-24', 21, 0, CaptureNtfy())   # 데이마켓 시간에 직접 매수
+    eng.cmds = cmds
+    eng.tick()                                                         # 그날 봉을 모두 처리한 상태
+    eng.plans['final'].reset_position()
+    cmds.post(dict(v=1, a='buy', sym='SOXS', px='50', q='10'))
+    eng.clock.t += 60
+    eng.tick()
+    assert ('2026-11-25', 1) in eng.plans['final'].used

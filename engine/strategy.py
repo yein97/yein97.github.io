@@ -239,7 +239,7 @@ class Strategy:
         self.pos = None
 
     # ----- 실제 체결 반영 -----
-    def set_actual_buy(self, j: int, px: float, q: int, t: int) -> dict:
+    def set_actual_buy(self, j: int, px: float, q: int, t: int, date: str = None) -> dict:
         """내가 실제로 산 값으로 보유를 바꾼다. 같은 종목 모델 보유가 있으면 체결 시각은 유지."""
         p = self.p
         old = self.pos
@@ -254,7 +254,7 @@ class Strategy:
             self.pend = None
         if not keep:
             from .timeutil import et_date
-            self.used.add((et_date(t), j))
+            self.used.add((date or et_date(t), j))   # date: 그 매수가 속한 거래일 (장 끝난 뒤·데이마켓이면 다음 거래일)
         return self.pos
 
     def set_actual_sell(self, px: Optional[float], t: int, last_close: Optional[float]) -> Optional[dict]:

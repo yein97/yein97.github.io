@@ -293,7 +293,7 @@ function statusCard() {
     return `<div class="pbox"><span class="sym">${s}</span><span class="price">${px(last)}</span>
       <span class="small">기준 대비 <b class="${cls(chg)}">${pct(chg)}</b></span>
       <div class="meter" aria-hidden="true"><i style="width:${fill}%"></i></div>
-      <span class="small muted">진입선 ${line ? px(line[j]) : '—'}${chg != null && line ? ` · ${pct(line[j] / last - 1)} 남음` : ''}</span>
+      <span class="small muted">진입선 ${line ? px(line[j]) : '—'}${chg != null && line ? (last >= line[j] ? ' · 진입선 넘음' : ` · ${pct(line[j] / last - 1)} 남음`) : ''}</span>
       ${used ? '<span class="small warn">오늘 이미 매수 → 오늘은 다시 안 삼</span>' : ''}</div>`;
   }).join('');
   const pend = p.pend && p.pend.kind === 'entry' ? `<p class="okbox">다음 봉 시가에 모델 매수 예정 · ${SYM[p.pend.j]} (신호 봉 ${barLabel(p.pend.sig)})</p>` : '';
