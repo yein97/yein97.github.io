@@ -120,7 +120,7 @@ const BACKTEST = { net: 8456726, wins: 26, trades: 31, mdd: -0.1115 };
 // 미리보기용: ?data=./폴더/ 를 주면 같은 사이트의 그 폴더에서 JSON 을 읽는다 (다른 사이트 주소는 받지 않음)
 const LOCAL_DATA = (() => { const d = new URLSearchParams(location.search).get('data'); return d && /^\.\/[\w\-\/]*\/$/.test(d) ? d : null; })();
 const R = { cfg: null, st: null, trades: null, eq: null, sha: null, fetchedAt: 0, err: null, rate: false, busy: false,
-  plan: 'final', open: {}, manual: null, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '', msym: 'SOXL', mpx: '', munit: '원', mfx: '', tsym: 'SOXL', tq: '', tb: '', ts: '', tt: '', ck: '' }, sending: false, pending: false, focusKey: null };
+  plan: 'final', open: {}, manual: null, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '', msym: 'SOXL', mpx: '', munit: '원', mfx: '', tsym: 'SOXL', tq: '', tb: '', ts: '', tt: '', ck: '', apx: '', aq: '' }, pendingCmds: [], sending: false, pending: false, focusKey: null };
 
 // ---------- 형식 ----------
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -178,7 +178,22 @@ async function refresh(force) {
     store.set(LS.snap, JSON.stringify({ cfg: R.cfg, st, trades, eq, sha, fetchedAt: R.fetchedAt }));
   } catch (e) {
     R.err = navigator.onLine === false ? '오프라인이에요. 마지막으로 받은 화면을 보여 줘요.' : '불러오지 못했어요: ' + (e.message || e);
-  } finally { R.busy = false; render(); }
+  } finally { R.busy = false; render(); loadPending(); }
+}
+async function loadPending() {
+  const topic = store.get(LS.topic);
+  if (!topic || !R.st || LOCAL_DATA) { R.pendingCmds = []; return; }
+  try {
+    const r = await fetch(`https://ntfy.sh/${encodeURIComponent(topic)}-cmd/json?poll=1&since=12h`, { cache: 'no-store' });
+    const seen = new Set(R.st.cmd_seen || []), out = [];
+    for (const line of (await r.text()).split('\n')) {
+      if (!line.trim()) continue;
+      try { const m = JSON.parse(line); if (m.event === 'message' && !seen.has(m.id)) out.push({ id: m.id, time: m.time, cmd: JSON.parse(m.message || '{}') }); } catch (e) { }
+    }
+    const changed = JSON.stringify(out.map(x => x.id)) !== JSON.stringify((R.pendingCmds || []).map(x => x.id));
+    R.pendingCmds = out;
+    if (changed) render();
+  } catch (e) { }
 }
 function loadSnap() {
   if (LOCAL_DATA) return;
@@ -386,6 +401,20 @@ function linkNote() {
     <div class="row"><input id="f-link" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="soxl-…" style="flex:2 1 160px">
       <button class="btn go" data-act="link-save" style="flex:1 1 80px">연결</button></div></div>`;
 }
+function cmdText(c) {
+  const sym = c.sym || '', q = c.q, px = c.px ? `$${c.px}` : '';
+  return ({ add: `${sym} ${q}주 @ ${px} 샀어요`, buy: `${sym} ${q}주 @ ${px} (체결가·수량)`, fix: `${sym} ${q}주 @ ${px}로 고치기`,
+    sell: `팔았어요 ${px}`, trade: `${sym} ${q}주 거래 추가 $${c.bpx} → $${c.spx}`, cash: `운용 현금 ${(+c.krw || 0).toLocaleString('ko-KR')}원으로`,
+    done: '알림대로 했어요', skip: '건너뛰기', pause: '일시정지', resume: '재개', reset: '보유 초기화' })[c.a] || c.a;
+}
+function pendingCard() {
+  const list = R.pendingCmds || [];
+  if (!list.length) return '';
+  const open = R.st && R.st.view && sessionNow(R.st.view) !== 'closed';
+  return `<section class="card act"><h2>반영 대기 중인 입력 ${list.length}건</h2>
+    <ul class="rows">${list.map(x => `<li><span>${esc(cmdText(x.cmd))}</span><span class="muted small">${bothShort(x.time)}</span></li>`).join('')}</ul>
+    <p class="small muted">${open ? '엔진이 돌고 있어 1분 안에 반영돼요.' : '엔진이 쉬는 시간이라 5분마다 확인해서 엔진을 띄워 반영해요 (GitHub 사정으로 몇 분 더 걸릴 수 있어요).'} 반영되면 [반영] 알림이 오고 이 칸이 사라져요.</p></section>`;
+}
 function awaitingCard() {
   const a = awaiting(); if (!a) return '';
   const buy = a.typ === 'buy', sent = sentMap()[a.key], f = R.form;
@@ -487,7 +516,10 @@ function inputCard() {
     <h3 style="margin:0;font-size:16px">${SYM[pos.j]} ${pos.q}주 @ $${px(pos.px)} 보유 중</h3>
     <div class="row"><label>체결가 고치기 (달러)<input id="f-px" inputmode="decimal" autocomplete="off" value="${esc(f.px)}" placeholder="${px(pos.px)}"></label>
       <label>수량 고치기 (주)<input id="f-q" inputmode="numeric" autocomplete="off" value="${esc(f.q)}" placeholder="${pos.q}"></label></div>
-    <button class="btn" data-act="in-fix">체결가·수량 고치기</button>
+    <button class="btn" data-act="in-fix">체결가·수량 고치기 (덮어쓰기)</button>
+    <div class="row"><label>더 산 가격 ($)<input id="f-apx" inputmode="decimal" autocomplete="off" value="${esc(f.apx)}" placeholder="예: 41.10"></label>
+      <label>더 산 수량 (주)<input id="f-aq" inputmode="numeric" autocomplete="off" value="${esc(f.aq)}" placeholder="예: 90"></label></div>
+    <button class="btn" data-act="in-add">더 샀어요 (추가 매수 · 평단 자동 계산)</button>
     <div class="row"><label>직접 판 가격 (달러, 비우면 최근가)<input id="f-spx" inputmode="decimal" autocomplete="off" value="${esc(f.spx)}"></label></div>
     <button class="btn" data-act="in-sell">직접 팔았어요 (전부)</button>`
     : `
@@ -497,7 +529,7 @@ function inputCard() {
       <label>수량 (주)<input id="f-q" inputmode="numeric" autocomplete="off" value="${esc(f.q)}" placeholder="예: 70"></label></div>
     <button class="btn" data-act="in-buy">직접 샀어요</button>`;
   return det('d-input', '직접 입력 · 일시정지', `
-    <p class="small">여기서 보낸 내용은 엔진이 1분 안에 반영하고 [반영] 알림으로 알려 줘요. 장 시간이 아니면 최대 4시간 뒤에 반영돼요.</p>
+    <p class="small">여기서 보낸 내용은 장 시간엔 1분 안에, 장 밖에서는 보통 5~10분 안에 반영되고 [반영] 알림으로 알려 줘요. 반영 전에는 맨 위에 "반영 대기 중"으로 보여요.</p>
     ${linkNote()}${own}
     <h3 style="margin:0;font-size:16px">앱 밖에서 사고판 거래 추가</h3>
     <p class="small muted">이미 끝난 거래를 기록에 넣고, 손익을 운용 현금에 더해요.</p>
@@ -564,7 +596,7 @@ function render() {
     app.innerHTML = header() + (R.err ? `<p class="warnbox">${esc(R.err)}</p>` : '<p class="muted">불러오는 중…</p>') + footer();
     return;
   }
-  app.innerHTML = [header(), banners(), awaitingCard(), statusCard(), manualCard(), inputCard(), todayCard(), chartCard(), alertsCard(), tradesCard(), ntfyCard(), settingsCard(), footer()].join('');
+  app.innerHTML = [header(), banners(), pendingCard(), awaitingCard(), statusCard(), manualCard(), inputCard(), todayCard(), chartCard(), alertsCard(), tradesCard(), ntfyCard(), settingsCard(), footer()].join('');
   if (R.focusKey) { const el = document.getElementById('await'); if (el) el.scrollIntoView(); R.focusKey = null; }
 }
 
@@ -578,7 +610,8 @@ async function sendCmd(obj, what) {
     const r = await fetch(`${(R.cfg && R.cfg.notify && R.cfg.notify.server) || 'https://ntfy.sh'}/${encodeURIComponent(topic)}-cmd`,
       { method: 'POST', body: JSON.stringify(Object.assign({ v: 1 }, obj)) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    toast(`"${what}" 보냈어요. 1분 안에 반영돼요 (장 밖이면 최대 4시간).`);
+    toast(`"${what}" 보냈어요. 반영되면 [반영] 알림이 와요.`);
+    setTimeout(loadPending, 1500);
     return true;
   } catch (e) { toast('보내지 못했어요: 인터넷 연결을 확인해 주세요'); return false; }
   finally { R.sending = false; }
@@ -600,11 +633,15 @@ document.addEventListener('click', async e => {
   } else if (act === 'in-buy') {
     const p = +val('f-px'), q = Math.floor(+val('f-q')), sym = val('f-sym') || R.form.sym;
     if (!(p > 0 && q > 0)) { toast('체결가와 수량을 넣어 주세요'); return; }
-    if (await sendCmd({ a: 'buy', sym, px: String(p), q: String(q) }, `${sym} ${q}주 직접 샀어요`)) { R.form.px = ''; R.form.q = ''; render(); }
+    if (await sendCmd({ a: 'add', sym, px: String(p), q: String(q) }, `${sym} ${q}주 직접 샀어요`)) { R.form.px = ''; R.form.q = ''; loadPending(); render(); }
   } else if (act === 'in-fix' && pos) {
     const p = +(val('f-px') || pos.px), q = Math.floor(+(val('f-q') || pos.q));
     if (!(p > 0 && q > 0)) { toast('체결가와 수량을 확인해 주세요'); return; }
-    if (await sendCmd({ a: 'buy', sym: SYM[pos.j], px: String(p), q: String(q) }, '체결가·수량 고치기')) { R.form.px = ''; R.form.q = ''; render(); }
+    if (await sendCmd({ a: 'fix', sym: SYM[pos.j], px: String(p), q: String(q) }, '체결가·수량 고치기')) { R.form.px = ''; R.form.q = ''; loadPending(); render(); }
+  } else if (act === 'in-add' && pos) {
+    const p = +val('f-apx'), q = Math.floor(+val('f-aq'));
+    if (!(p > 0 && q > 0)) { toast('더 산 가격과 수량을 넣어 주세요'); return; }
+    if (await sendCmd({ a: 'add', sym: SYM[pos.j], px: String(p), q: String(q) }, `${SYM[pos.j]} ${q}주 더 샀어요`)) { R.form.apx = ''; R.form.aq = ''; loadPending(); render(); }
   } else if (act === 'in-sell' && pos) {
     const p = val('f-spx');
     if (p && !(+p > 0)) { toast('가격을 확인해 주세요'); return; }
@@ -619,7 +656,7 @@ document.addEventListener('click', async e => {
     render();
   } else if (act === 'man-buy' && R.manual && R.manual.buy) {
     const b = R.manual.buy, s = SYM[b.j];
-    if (await sendCmd({ a: 'buy', sym: s, px: b.P.toFixed(4), q: String(b.q) }, `${s} ${b.q}주 샀어요`)) { R.manual = null; render(); }
+    if (await sendCmd({ a: 'add', sym: s, px: b.P.toFixed(4), q: String(b.q) }, `${s} ${b.q}주 샀어요`)) { R.manual = null; loadPending(); render(); }
   } else if (act === 'man-sell' && R.manual && R.manual.hold) {
     const h = R.manual.hold;
     if (await sendCmd({ a: 'sell', px: h.cur.toFixed(4) }, `${SYM[h.pos.j]} 팔았어요`)) { R.manual = null; render(); }
@@ -647,7 +684,7 @@ document.addEventListener('click', async e => {
   else if (act === 'topic-copy') { navigator.clipboard.writeText(store.get(LS.topic) || '').then(() => toast('복사했어요. ntfy 앱에 붙여넣으세요.'), () => toast('복사하지 못했어요')); }
 });
 document.addEventListener('input', e => {
-  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq', 'f-mpx': 'mpx', 'f-mfx': 'mfx', 'f-tq': 'tq', 'f-tb': 'tb', 'f-ts': 'ts', 'f-tt': 'tt', 'f-ck': 'ck' }[e.target.id];
+  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq', 'f-mpx': 'mpx', 'f-mfx': 'mfx', 'f-tq': 'tq', 'f-tb': 'tb', 'f-ts': 'ts', 'f-tt': 'tt', 'f-ck': 'ck', 'f-apx': 'apx', 'f-aq': 'aq' }[e.target.id];
   if (m) R.form[m] = e.target.value;
 });
 document.addEventListener('change', e => {

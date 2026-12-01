@@ -23,7 +23,7 @@ from .yahoo import YahooError, aggregate_1m, align, parse_chart, parse_daily
 PLANS = ('final', 'base')
 ACTIONS = {'매수 체결': 'buy', '매도 완료': 'sell', '보유 초기화': 'reset', '일시정지': 'pause', '재개': 'resume',
            'buy': 'buy', 'sell': 'sell', 'reset': 'reset', 'pause': 'pause', 'resume': 'resume',
-           'done': 'done', 'skip': 'skip', 'trade': 'trade', 'cash': 'cash'}
+           'done': 'done', 'skip': 'skip', 'trade': 'trade', 'cash': 'cash', 'add': 'add', 'fix': 'buy', '추가 매수': 'add'}
 KNOWN_GAP_MIN = (9 * 60 + 15, 9 * 60 + 20, 9 * 60 + 25)   # Yahoo 5분봉에 09:15~09:25 ET 봉이 없다 (기준 데이터도 같음)
 
 
@@ -454,6 +454,19 @@ class LiveEngine:
         price = float(raw_px) if raw_px else None
         if price is not None and not price > 0:
             raise ValueError('가격은 0보다 커야 해요')
+        if act == 'add':
+            if sym not in SYMBOLS:
+                raise ValueError('종목은 SOXL 또는 SOXS')
+            q = int(float(cmd.get('qty') or cmd.get('q') or 0))
+            if not price or q <= 0:
+                raise ValueError('체결가와 수량을 넣어 주세요')
+            had = s.pos is not None
+            A = s.add_shares(SYMBOLS.index(sym), price, q, int(now // 300 * 300), date=self.decision_session(now))
+            if self.st.get('awaiting') and self.st['awaiting'].get('typ') == 'buy':
+                self.st['awaiting'] = None
+            if had:
+                return f"{sym} {q}주 @ ${price:.2f} 추가 매수 → 총 {A['q']}주 · 평단 ${A['px']:.2f}"
+            return f'{sym} {q}주 @ ${price:.2f} 보유 중으로 기록했어요 · 이후 판단은 이 값 기준'
         if act == 'buy':
             if sym not in SYMBOLS:
                 raise ValueError('종목은 SOXL 또는 SOXS')

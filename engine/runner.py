@@ -116,7 +116,7 @@ def keepalive(eng: LiveEngine, cfg: dict, log) -> None:
     today = et_date(time.time())
     if eng.st['notices'].get('keepalive') == today:
         return
-    for wf in ('engine.yml', 'manual.yml', 'test.yml', 'notify-test.yml'):
+    for wf in ('engine.yml', 'cmd-watch.yml', 'manual.yml', 'test.yml', 'notify-test.yml'):
         try:
             gh_api('PUT', f'actions/workflows/{wf}/enable', None, cfg['repo'])
         except Exception as ex:  # noqa: BLE001

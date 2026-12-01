@@ -195,18 +195,55 @@ def test_live_app_input_buy_with_different_price(cal, cfg, tmp_path):
     assert eng.st['awaiting'] is None
 
 
-def test_precheck_runs_off_hours_only_when_commands_pending(monkeypatch):
+def test_precheck_and_cmdwatch(monkeypatch):
     import sys
     from datetime import datetime
     from zoneinfo import ZoneInfo
     sys.path.insert(0, 'engine')
     import precheck
     sat = datetime(2026, 11, 28, 12, tzinfo=ZoneInfo('UTC'))
-    monkeypatch.setattr(precheck, 'pending_commands', lambda topic, server='': False)
-    assert not precheck.should_run('schedule', sat, 'x')
-    monkeypatch.setattr(precheck, 'pending_commands', lambda topic, server='': True)
-    assert precheck.should_run('schedule', sat, 'x')
-    assert precheck.should_run('workflow_dispatch', sat, '')
+    assert not precheck.should_run('schedule', sat)
+    assert precheck.should_run('workflow_dispatch', sat)
+    calls = {}
+
+    def fake_get(url, token='', accept=''):
+        if 'ntfy' in url:
+            return '\n'.join(json.dumps(dict(event='message', id=i, message='{}')) for i in calls['ids'])
+        if 'contents/state.json' in url:
+            return json.dumps(dict(cmd_seen=calls['seen']))
+        return json.dumps(dict(workflow_runs=[dict(status=calls['engine'])]))
+    monkeypatch.setattr(precheck, '_get', fake_get)
+    calls.update(ids=['a', 'b'], seen=['a', 'b'], engine='completed')
+    assert not precheck.cmdwatch('t', 'o/r', 'x')                 # 다 반영됨
+    calls.update(seen=['a'])
+    assert precheck.cmdwatch('t', 'o/r', 'x')                     # 새 입력 + 엔진 쉼 → 띄움
+    calls.update(engine='in_progress')
+    assert not precheck.cmdwatch('t', 'o/r', 'x')                 # 엔진이 돌고 있으면 알아서 반영
+
+
+def test_add_shares_averages_price(cal, cfg, tmp_path):
+    cmds = FakeCmds()
+    eng = make_live(cal, cfg, tmp_path, '2026-11-24', 21, 0, CaptureNtfy())
+    eng.cmds = cmds
+    eng.tick()
+    eng.plans['final'].reset_position()
+    cash0 = eng.plans['final'].cash
+    cmds.post(dict(v=1, a='add', sym='SOXL', px='41.32', q='70'))
+    cmds.post(dict(v=1, a='add', sym='SOXL', px='41.10', q='90'))
+    eng.clock.t += 60
+    eng.tick()
+    pos = eng.plans['final'].pos
+    assert pos['q'] == 160 and pos['px'] == pytest.approx((70 * 41.32 + 90 * 41.10) / 160)
+    assert eng.plans['final'].cash == pytest.approx(cash0 - (70 * 41.32 + 90 * 41.10) * 1.001)
+    assert eng.st['commands'][-1]['result'].startswith('SOXL 90주 @ $41.10 추가 매수 → 총 160주')
+    cmds.post(dict(v=1, a='fix', sym='SOXL', px='41.20', q='150'))   # 고치기는 덮어쓰기
+    eng.clock.t += 60
+    eng.tick()
+    assert (eng.plans['final'].pos['q'], eng.plans['final'].pos['px']) == (150, 41.20)
+    cmds.post(dict(v=1, a='add', sym='SOXS', px='50', q='10'))       # 다른 종목은 거절
+    eng.clock.t += 60
+    eng.tick()
+    assert '보유 중이에요' in eng.st['commands'][-1]['result'] and eng.plans['final'].pos['j'] == 0
 
 
 def test_engine_constructor_accepts_cmds(cal, cfg, tmp_path):

@@ -342,6 +342,21 @@ class Strategy:
         if kind not in self.pos.setdefault('skipped', []):
             self.pos['skipped'].append(kind)
 
+    def add_shares(self, j: int, px: float, q: int, t: int, date: str = None) -> dict:
+        """더 샀어요(추가 매수): 같은 종목이면 수량을 더하고 평단을 다시 계산, 보유가 없으면 새로 보유."""
+        if self.pos is None:
+            return self.set_actual_buy(j, px, q, t, date)
+        A = self.pos
+        if A['j'] != j:
+            raise ValueError(f"{SYMBOLS[A['j']]}를 보유 중이에요. 규칙은 한 번에 한 종목만 다뤄요")
+        add_cost = q * px * (1 + self.p.fee)
+        self.cash -= add_cost
+        A['px'] = (A['q'] * A['px'] + q * px) / (A['q'] + q)
+        A['q'] += q
+        A['cost'] += add_cost
+        A['src'] = 'actual'
+        return A
+
     # ----- 앱 밖에서 사고판 거래 / 운용 금액 맞추기 -----
     def add_trade(self, j: int, q: int, buy_px: float, sell_px: float, buy_t: int, sell_t: int) -> dict:
         """이미 끝난 거래를 기록에 넣고 손익을 현금에 더한다(수수료는 규칙과 같게 편도 반영)."""

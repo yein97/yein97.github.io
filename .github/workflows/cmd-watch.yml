@@ -1,0 +1,36 @@
+# 알림 버튼·웹앱 입력 반영: 5분마다 명령 토픽을 보고, 아직 반영 안 된 입력이 있는데 엔진이 쉬고 있으면 엔진을 띄운다.
+# (엔진이 돌고 있으면 엔진이 1분 안에 알아서 반영하므로 아무것도 안 함)
+name: cmd-watch
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cmd-watch
+  cancel-in-progress: true
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: engine
+      - name: 반영 안 된 입력 확인
+        id: pre
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 engine/precheck.py cmdwatch >> "$GITHUB_OUTPUT"
+      - name: 엔진 띄우기
+        if: steps.pre.outputs.run == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run engine.yml -f reason=app-input
