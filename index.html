@@ -120,7 +120,7 @@ const BACKTEST = { net: 8456726, wins: 26, trades: 31, mdd: -0.1115 };
 // 미리보기용: ?data=./폴더/ 를 주면 같은 사이트의 그 폴더에서 JSON 을 읽는다 (다른 사이트 주소는 받지 않음)
 const LOCAL_DATA = (() => { const d = new URLSearchParams(location.search).get('data'); return d && /^\.\/[\w\-\/]*\/$/.test(d) ? d : null; })();
 const R = { cfg: null, st: null, trades: null, eq: null, sha: null, fetchedAt: 0, err: null, rate: false, busy: false,
-  plan: 'final', open: {}, manual: null, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '', msym: 'SOXL', mpx: '', munit: '원', mfx: '' }, sending: false, pending: false, focusKey: null };
+  plan: 'final', open: {}, manual: null, form: { sym: 'SOXL', px: '', q: '', spx: '', dpx: '', dq: '', msym: 'SOXL', mpx: '', munit: '원', mfx: '', tsym: 'SOXL', tq: '', tb: '', ts: '', tt: '', ck: '' }, sending: false, pending: false, focusKey: null };
 
 // ---------- 형식 ----------
 const WD = ['일', '월', '화', '수', '목', '금', '토'];
@@ -324,7 +324,8 @@ function todayCard() {
 
 function chartCard() {
   const eq = R.eq || {}, seed = eq.seed_krw || R.cfg.seed_krw;
-  const series = ['final', 'base'].map(k => Object.entries(eq[k] || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([d, x]) => [d, x - seed]));
+  const series = ['final', 'base'].map(k => eq[k + '_net'] ? Object.entries(eq[k + '_net']).sort(([a], [b]) => a < b ? -1 : 1)
+    : Object.entries(eq[k] || {}).sort(([a], [b]) => a < b ? -1 : 1).map(([d, x]) => [d, x - seed]));
   const plans = R.st.view.plans;
   const sum = k => { const p = plans[k]; return `${krw(p.net_krw)} · ${p.trades}건 중 ${p.wins}승`; };
   let svg = '<p class="muted small">거래일이 지나면 그래프가 그려져요.</p>';
@@ -498,6 +499,19 @@ function inputCard() {
   return det('d-input', '직접 입력 · 일시정지', `
     <p class="small">여기서 보낸 내용은 엔진이 1분 안에 반영하고 [반영] 알림으로 알려 줘요. 장 시간이 아니면 최대 4시간 뒤에 반영돼요.</p>
     ${linkNote()}${own}
+    <h3 style="margin:0;font-size:16px">앱 밖에서 사고판 거래 추가</h3>
+    <p class="small muted">이미 끝난 거래를 기록에 넣고, 손익을 운용 현금에 더해요.</p>
+    <div class="row"><label>종목<select id="f-tsym">${SYM.map(x => `<option ${f.tsym === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+      <label>수량 (주)<input id="f-tq" inputmode="numeric" autocomplete="off" value="${esc(f.tq)}" placeholder="예: 50"></label></div>
+    <div class="row"><label>산 가격 ($)<input id="f-tb" inputmode="decimal" autocomplete="off" value="${esc(f.tb)}" placeholder="예: 38.45"></label>
+      <label>판 가격 ($)<input id="f-ts" inputmode="decimal" autocomplete="off" value="${esc(f.ts)}" placeholder="예: 40.35"></label></div>
+    <label>판 날짜·시각 (한국 시간, 비우면 지금)<input id="f-tt" type="datetime-local" value="${esc(f.tt)}"></label>
+    <button class="btn" data-act="in-trade">거래 기록 추가</button>
+    <h3 style="margin:0;font-size:16px">운용 금액(시드) 맞추기</h3>
+    <p class="small">지금 운용 현금 <b>${Math.round(p.cash_krw).toLocaleString('ko-KR')}원</b>${pos ? ' (보유 주식 빼고)' : ''} · 원금 ${Math.round(p.principal_krw || R.cfg.seed_krw).toLocaleString('ko-KR')}원 · 누적 손익 <b class="${cls(p.net_krw)}">${krw(p.net_krw)}</b></p>
+    <p class="small muted">거래가 끝날 때마다 손익이 운용 현금에 자동으로 더해지고, 다음 매수 금액(현금의 ${n100(R.cfg.rules.size_frac)}%)도 그만큼 바뀌어요. 토스 잔고와 맞추고 싶으면 아래에 넣으세요. 차이는 입출금으로 기록해 손익에는 넣지 않아요.</p>
+    <div class="row"><label>운용 현금 (원)<input id="f-ck" inputmode="numeric" autocomplete="off" value="${esc(f.ck)}" placeholder="${Math.round(p.cash_krw)}"></label></div>
+    <button class="btn" data-act="in-cash">이 금액으로 맞추기</button>
     <div class="row"><button class="btn" data-act="${paused ? 'resume' : 'pause'}">${paused ? '알림 다시 켜기 (재개)' : '알림 잠시 끄기 (일시정지)'}</button>
       ${pos ? '<button class="btn" data-act="reset">보유 없음으로 초기화</button>' : ''}</div>
     ${cmds ? `<h3 style="margin:0;font-size:16px">최근 반영</h3><div class="log">${cmds}</div>` : ''}
@@ -609,6 +623,18 @@ document.addEventListener('click', async e => {
   } else if (act === 'man-sell' && R.manual && R.manual.hold) {
     const h = R.manual.hold;
     if (await sendCmd({ a: 'sell', px: h.cur.toFixed(4) }, `${SYM[h.pos.j]} 팔았어요`)) { R.manual = null; render(); }
+  } else if (act === 'in-trade') {
+    const sym = val('f-tsym') || R.form.tsym, q = Math.floor(+val('f-tq')), b = +val('f-tb'), sp = +val('f-ts'), tt = val('f-tt');
+    if (!(q > 0 && b > 0 && sp > 0)) { toast('수량·산 가격·판 가격을 넣어 주세요'); return; }
+    const st = tt ? Math.floor(new Date(tt).getTime() / 1000) : Math.floor(now());
+    if (!(st > 0)) { toast('판 날짜·시각을 확인해 주세요'); return; }
+    if (confirm(`${sym} ${q}주 · $${b} → $${sp} 거래를 기록에 넣을까요?`) && await sendCmd({ a: 'trade', sym, q: String(q), bpx: String(b), spx: String(sp), st: String(st) }, `${sym} ${q}주 거래 추가`)) {
+      Object.assign(R.form, { tq: '', tb: '', ts: '', tt: '' }); render();
+    }
+  } else if (act === 'in-cash') {
+    const k = +val('f-ck').replace(/[^0-9.]/g, '');
+    if (!(k > 0)) { toast('운용 현금(원)을 넣어 주세요'); return; }
+    if (confirm(`운용 현금을 ${Math.round(k).toLocaleString('ko-KR')}원으로 맞출까요?`) && await sendCmd({ a: 'cash', krw: String(Math.round(k)) }, '운용 금액 맞추기')) { R.form.ck = ''; render(); }
   } else if (act === 'pause' || act === 'resume') {
     await sendCmd({ a: act }, act === 'pause' ? '일시정지' : '재개');
   } else if (act === 'reset') {
@@ -621,12 +647,14 @@ document.addEventListener('click', async e => {
   else if (act === 'topic-copy') { navigator.clipboard.writeText(store.get(LS.topic) || '').then(() => toast('복사했어요. ntfy 앱에 붙여넣으세요.'), () => toast('복사하지 못했어요')); }
 });
 document.addEventListener('input', e => {
-  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq', 'f-mpx': 'mpx', 'f-mfx': 'mfx' }[e.target.id];
+  const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq', 'f-mpx': 'mpx', 'f-mfx': 'mfx', 'f-tq': 'tq', 'f-tb': 'tb', 'f-ts': 'ts', 'f-tt': 'tt', 'f-ck': 'ck' }[e.target.id];
   if (m) R.form[m] = e.target.value;
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'f-sym') R.form.sym = e.target.value;
   if (e.target.id === 'f-msym') R.form.msym = e.target.value;
+  if (e.target.id === 'f-tsym') R.form.tsym = e.target.value;
+  if (e.target.id === 'f-tt') R.form.tt = e.target.value;
   if (e.target.id === 'f-munit') { R.form.munit = e.target.value; e.target.blur(); render(); }
 });
 // 알림을 누르면 #t=토픽(&in=신호) 로 열린다 → 이 폰에 저장하고 주소에서는 지운다

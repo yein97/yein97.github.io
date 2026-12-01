@@ -282,3 +282,39 @@ def test_day_market_buy_counts_for_next_session(cal, cfg, tmp_path):
     eng.clock.t += 60
     eng.tick()
     assert ('2026-11-25', 1) in eng.plans['final'].used
+
+
+# ---------- 앱 밖 거래 추가, 운용 금액 맞추기 ----------
+def test_add_trade_adds_profit_to_cash(cal, cfg):
+    s = Strategy(params_from_config(cfg, 'final'))
+    cash0 = s.cash
+    tr = s.add_trade(0, 50, 38.45, 40.35, et_epoch('2026-11-29', 22, 30), et_epoch('2026-11-30', 14, 0))
+    expected = 50 * 40.35 * 0.999 - 50 * 38.45 * 1.001
+    assert tr['pnl_usd'] == pytest.approx(expected) and tr['reason'] == 'manual' and tr['src'] == 'actual'
+    assert s.cash == pytest.approx(cash0 + expected)
+
+
+def test_set_cash_is_a_flow_not_profit(cal, cfg, tmp_path):
+    cmds = FakeCmds()
+    eng = make_live(cal, cfg, tmp_path, '2026-11-24', 21, 0, CaptureNtfy())
+    eng.cmds = cmds
+    eng.tick()
+    eng.save()
+    net0 = eng.st['view']['plans']['final']['net_krw']
+    cmds.post(dict(v=1, a='trade', sym='SOXL', q='50', bpx='38.45', spx='40.35', st=str(et_epoch('2026-11-24', 14, 0))))
+    eng.clock.t += 60
+    eng.tick()
+    eng.save()
+    gain = (50 * 40.35 * 0.999 - 50 * 38.45 * 1.001) * 1330
+    assert eng.st['view']['plans']['final']['net_krw'] == pytest.approx(net0 + gain, abs=1)
+    cmds.post(dict(v=1, a='cash', krw='5,000,000'))
+    eng.clock.t += 60
+    eng.tick()
+    eng.save()
+    v = eng.st['view']['plans']['final']
+    assert v['cash_krw'] == pytest.approx(5_000_000, abs=1)
+    assert v['net_krw'] == pytest.approx(net0 + gain, abs=1)               # 손익은 그대로
+    eqj = json.load(open(tmp_path / 'equity.json'))
+    last = max(eqj['final_net'])
+    assert eqj['final_net'][last] == pytest.approx(net0 + gain, abs=2)
+    assert any('운용 현금을 5,000,000원으로' in m['title'] for m in eng.ntfy.sent)

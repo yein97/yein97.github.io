@@ -101,12 +101,20 @@ class Strategy:
         self.mdd = float(s.get('mdd', 0.0))
         self.eq = float(s.get('eq', p.seed_usd))
         self.day_eq = dict(s.get('day_eq', {}))
+        self.flows = [list(x) for x in s.get('flows', [])]   # 운용 금액 맞추기(입출금): [[시각, 달러 증감]]
         self.trades = trades if trades is not None else []
 
     # ----- 저장 -----
     def state(self) -> dict:
         return dict(cash=self.cash, pos=self.pos, pend=self.pend, used=sorted([list(x) for x in self.used]),
-                    eq_peak=self.eq_peak, mdd=self.mdd, eq=self.eq, day_eq=self.day_eq)
+                    eq_peak=self.eq_peak, mdd=self.mdd, eq=self.eq, day_eq=self.day_eq, flows=self.flows)
+
+    def flow_total(self, upto_date: str = None) -> float:
+        """입출금 합계(달러). upto_date 가 있으면 그 ET 날짜까지."""
+        if upto_date is None:
+            return sum(d for _, d in self.flows)
+        from .timeutil import et_date
+        return sum(d for t, d in self.flows if et_date(t) <= upto_date)
 
     def slip(self, b: Bar) -> float:
         return self.p.slip_reg if b.reg else self.p.slip_ext
@@ -333,6 +341,33 @@ class Strategy:
         self.pos.setdefault('snooze', {})[kind] = until
         if kind not in self.pos.setdefault('skipped', []):
             self.pos['skipped'].append(kind)
+
+    # ----- 앱 밖에서 사고판 거래 / 운용 금액 맞추기 -----
+    def add_trade(self, j: int, q: int, buy_px: float, sell_px: float, buy_t: int, sell_t: int) -> dict:
+        """이미 끝난 거래를 기록에 넣고 손익을 현금에 더한다(수수료는 규칙과 같게 편도 반영)."""
+        p = self.p
+        cost, proceeds = q * buy_px * (1 + p.fee), q * sell_px * (1 - p.fee)
+        A = dict(j=j, q=q, cost=cost, px=buy_px, ft=buy_t, sig=buy_t, mode='base', pk=0.0, src='actual')
+        tr = self._trade(A, sell_t, sell_t, sell_px, proceeds, 'manual')
+        self.trades.sort(key=lambda x: x['exit_t'])
+        self.cash += proceeds - cost
+        self._bump(proceeds - cost)
+        return tr
+
+    def set_cash(self, usd: float, t: int) -> float:
+        """운용 현금을 직접 맞춘다. 차액은 입출금으로 기록해 손익에는 넣지 않는다. → 증감(달러)"""
+        delta = usd - self.cash
+        self.cash = usd
+        self.flows.append([int(t), delta])
+        self.eq_peak += delta
+        self._bump(delta)
+        return delta
+
+    def _bump(self, delta: float) -> None:
+        self.eq += delta
+        if self.day_eq:
+            last = max(self.day_eq)
+            self.day_eq[last] += delta
 
     def reset_position(self) -> None:
         """보유 상태 초기화: 모델 보유를 없었던 일로 하고(매수 금액을 현금으로 되돌림) 대기 주문을 지운다."""

@@ -23,7 +23,7 @@ from .yahoo import YahooError, aggregate_1m, align, parse_chart, parse_daily
 PLANS = ('final', 'base')
 ACTIONS = {'매수 체결': 'buy', '매도 완료': 'sell', '보유 초기화': 'reset', '일시정지': 'pause', '재개': 'resume',
            'buy': 'buy', 'sell': 'sell', 'reset': 'reset', 'pause': 'pause', 'resume': 'resume',
-           'done': 'done', 'skip': 'skip'}
+           'done': 'done', 'skip': 'skip', 'trade': 'trade', 'cash': 'cash'}
 KNOWN_GAP_MIN = (9 * 60 + 15, 9 * 60 + 20, 9 * 60 + 25)   # Yahoo 5분봉에 09:15~09:25 ET 봉이 없다 (기준 데이터도 같음)
 
 
@@ -69,8 +69,11 @@ class LiveEngine:
         self.data.save('state.json', self.st)
         self.data.save('market.json', self.market.to_json())
         self.data.save('trades.json', {k: s.trades for k, s in self.plans.items()})
-        self.data.save('equity.json', dict(seed_krw=self.cfg['seed_krw'], fx=fx,
-                                           **{k: {d: round(v * fx) for d, v in sorted(s.day_eq.items())} for k, s in self.plans.items()}))
+        eqj = dict(seed_krw=self.cfg['seed_krw'], fx=fx)
+        for k, s in self.plans.items():
+            eqj[k] = {d: round(v * fx) for d, v in sorted(s.day_eq.items())}
+            eqj[k + '_net'] = {d: round((v - s.p.seed_usd - s.flow_total(d)) * fx) for d, v in sorted(s.day_eq.items())}   # 입출금 뺀 손익
+        self.data.save('equity.json', eqj)
         self.dirty = False
 
     # ================= 한 번 돌기 =================
@@ -422,6 +425,26 @@ class LiveEngine:
         if act == 'resume':
             self.st['paused'] = False
             return '재개: 알림을 다시 보내요'
+        fx = float(self.cfg['fx_krw_per_usd'])
+        if act == 'cash':
+            krw = float(str(cmd.get('krw') or '').replace(',', '') or 0)
+            if not krw > 0:
+                raise ValueError('운용 금액(원)을 넣어 주세요')
+            delta = s.set_cash(krw / fx, int(now))
+            return (f"운용 현금을 {krw:,.0f}원으로 맞췄어요 ({'+' if delta >= 0 else '−'}{abs(delta * fx):,.0f}원은 "
+                    f"입출금으로 기록, 손익에는 안 넣어요)")
+        if act == 'trade':
+            tsym = str(cmd.get('sym') or cmd.get('symbol') or '').upper()
+            if tsym not in SYMBOLS:
+                raise ValueError('종목은 SOXL 또는 SOXS')
+            q = int(float(cmd.get('q') or cmd.get('qty') or 0))
+            bpx, spx = float(cmd.get('bpx') or 0), float(cmd.get('spx') or 0)
+            if q <= 0 or bpx <= 0 or spx <= 0:
+                raise ValueError('수량·산 가격·판 가격을 넣어 주세요')
+            st_ = int(float(cmd.get('st') or now))
+            bt = int(float(cmd.get('bt') or st_))
+            tr = s.add_trade(SYMBOLS.index(tsym), q, bpx, spx, min(bt, st_), st_)
+            return f"{tsym} {q}주 거래 기록: ${bpx:.2f} → ${spx:.2f} · {N.krw(tr['pnl_krw'])} (현금에 더했어요)"
         if act == 'reset':
             s.reset_position()
             self.st['awaiting'] = None
@@ -486,7 +509,9 @@ class LiveEngine:
         plans = {}
         for k, s in self.plans.items():
             tr = s.trades
-            plans[k] = dict(cash_krw=s.cash * fx, eq_krw=s.eq * fx, net_krw=(s.eq - s.p.seed_usd) * fx,
+            flows = s.flow_total()
+            plans[k] = dict(cash_krw=s.cash * fx, eq_krw=s.eq * fx, net_krw=(s.eq - s.p.seed_usd - flows) * fx,
+                            principal_krw=(s.p.seed_usd + flows) * fx, flows_krw=flows * fx,
                             trades=len(tr), wins=sum(x['pnl_usd'] > 0 for x in tr), mdd=s.mdd, pos=s.pos, pend=s.pend,
                             used=[SYMBOLS[j] for dd, j in s.used if dd == sess_d])
         self.st['view'] = dict(
