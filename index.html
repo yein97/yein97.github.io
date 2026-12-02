@@ -401,8 +401,41 @@ function linkNote() {
     <div class="row"><input id="f-link" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="soxl-…" style="flex:2 1 160px">
       <button class="btn go" data-act="link-save" style="flex:1 1 80px">연결</button></div></div>`;
 }
+// 반영 대기 중인 입력을 순서대로 미리 적용해 본 보유 (엔진 반영 전에도 계획을 보여 주려고)
+function optimistic() {
+  const list = R.pendingCmds || [];
+  if (!list.length || !R.st) return null;
+  let pos = R.st.view.plans.final.pos ? Object.assign({}, R.st.view.plans.final.pos) : null, touched = false;
+  for (const x of list) {
+    const c = x.cmd || {}, j = SYM.indexOf(String(c.sym || '').toUpperCase()), px = +c.px, q = Math.floor(+c.q), t = Math.floor(x.time / 300) * 300;
+    if (c.a === 'add' && j >= 0 && px > 0 && q > 0) {
+      if (pos && pos.j === j) pos = Object.assign({}, pos, { px: (pos.q * pos.px + q * px) / (pos.q + q), q: pos.q + q });
+      else if (!pos) pos = { j, q, px, ft: t, mode: 'base', pk: 0 };
+      touched = true;
+    } else if ((c.a === 'buy' || c.a === 'fix') && j >= 0 && px > 0 && q > 0) {
+      pos = Object.assign({}, pos && pos.j === j ? pos : { ft: c.k ? +String(c.k).split(':')[2] + 300 : t, mode: 'base', pk: 0 }, { j, q, px });
+      touched = true;
+    } else if (c.a === 'sell' || c.a === 'reset') { pos = null; touched = true; }
+  }
+  return touched ? { pos } : null;
+}
+function sellPlan(pos) {
+  if (!pos) return '<p class="small">반영되면 <b>보유 없음</b>이 돼요.</p>';
+  const k = rules(), s = SYM[pos.j], P = pos.px, q = pos.q, t = now();
+  const earlyEnd = pos.ft + k.early.minutes * 60, rows = [];
+  if (pos.mode === 'ext') {
+    rows.push(`👉 +${n100(k.tp2)}%: <b>$${px(P * (1 + k.tp2))}</b>에 ${q}주 전부 파세요`);
+    rows.push(`👉 바닥선 +${n100(k.floor)}%: <b>$${px(P * (1 + k.floor))}</b> 이하로 내려오면 ${q}주 전부`);
+  } else {
+    rows.push(`👉 +${n100(k.tp)}% 익절: <b>$${px(P * (1 + k.tp))}</b>에 ${q}주 전부 파세요 <span class="muted">(정규·시간외 장에서 탄력 신호가 있으면 [보유 연장] 알림 → 목표 +${n100(k.tp2)}% $${px(P * (1 + k.tp2))}, 바닥 +${n100(k.floor)}% $${px(P * (1 + k.floor))})</span>`);
+    rows.push(`👉 −${n100(k.sl)}% 손절: <b>$${px(P * (1 - k.sl))}</b> 이하면 ${q}주 전부`);
+    if (t < earlyEnd) rows.push(`👉 조기 손절 −${n100(k.early.loss)}%: <b>$${px(P * (1 - k.early.loss))}</b> 이하면 ${q}주 전부 (${bothShort(earlyEnd)}까지)`);
+  }
+  return `<div class="okbox" style="background:var(--soft);color:var(--fg)"><b>반영되면: ${s} ${q}주 · 평단 $${px(P)}</b>
+    <ul class="rows" style="margin-top:6px">${rows.map(r => `<li class="small">${r}</li>`).join('')}</ul></div>`;
+}
 function cmdText(c) {
-  const sym = c.sym || '', q = c.q, px = c.px ? `$${c.px}` : '';
+  const sym = c.sym || '', q = c.q, px = c.px ? `$${(+c.px).toFixed(2)}` : '';
   return ({ add: `${sym} ${q}주 @ ${px} 샀어요`, buy: `${sym} ${q}주 @ ${px} (체결가·수량)`, fix: `${sym} ${q}주 @ ${px}로 고치기`,
     sell: `팔았어요 ${px}`, trade: `${sym} ${q}주 거래 추가 $${c.bpx} → $${c.spx}`, cash: `운용 현금 ${(+c.krw || 0).toLocaleString('ko-KR')}원으로`,
     done: '알림대로 했어요', skip: '건너뛰기', pause: '일시정지', resume: '재개', reset: '보유 초기화' })[c.a] || c.a;
@@ -413,7 +446,8 @@ function pendingCard() {
   const open = R.st && R.st.view && sessionNow(R.st.view) !== 'closed';
   return `<section class="card act"><h2>반영 대기 중인 입력 ${list.length}건</h2>
     <ul class="rows">${list.map(x => `<li><span>${esc(cmdText(x.cmd))}</span><span class="muted small">${bothShort(x.time)}</span></li>`).join('')}</ul>
-    <p class="small muted">${open ? '엔진이 돌고 있어 1분 안에 반영돼요.' : '엔진이 쉬는 시간이라 5분마다 확인해서 엔진을 띄워 반영해요 (GitHub 사정으로 몇 분 더 걸릴 수 있어요).'} 반영되면 [반영] 알림이 오고 이 칸이 사라져요.</p></section>`;
+    ${(() => { const o = optimistic(); return o ? sellPlan(o.pos) : ''; })()}
+    <p class="small muted">${open ? '엔진이 돌고 있어 1분 안에 반영돼요.' : '엔진이 쉬는 시간이라 GitHub 확인 작업이 돌 때 반영돼요(GitHub 사정으로 수십 분~2시간 걸리기도 해요). 그동안은 위 계획대로 하시면 되고, 산 시각은 입력한 시각으로 기록돼요.'} 반영되면 [반영] 알림이 오고 이 칸이 사라져요.</p></section>`;
 }
 function awaitingCard() {
   const a = awaiting(); if (!a) return '';
@@ -441,7 +475,8 @@ function judgeManual(sym, usd) {
   chg[j] = usd / ref[j] - 1; chg[o] = -chg[j];                 // 둘 다 같은 지수의 3배·반대 3배 → 종가 기준 등락률이 반대
   const price = [ref[0] * (1 + chg[0]), ref[1] * (1 + chg[1])]; price[j] = usd;
   const out = { sym, j, o, chg, price };
-  const pos = p.pos;
+  const opt = optimistic(), pos = opt ? opt.pos : p.pos;
+  out.pendingNote = !!opt;
   if (pos) {
     const cur = price[pos.j], r = cur / pos.px - 1, ext = pos.mode === 'ext', sn = pos.snooze || {};
     let kind = null;
@@ -497,7 +532,7 @@ function manualCard() {
       const line = v.entry_line, need = [0, 1].map(x => `${SYM[x]} ${(m.used || []).includes(SYM[x]) ? '오늘 이미 매수 → 안 삼' : `진입선 $${px(line[x])}까지 ${pct(line[x] / m.price[x] - 1)}`}`);
       head = `<div class="big">아직이에요 · 보유 없음 그대로</div><p class="small">${need.join(' · ')}</p>`;
     }
-    res = `<div class="okbox" style="background:var(--soft);color:var(--fg)">${head}<ul class="rows" style="margin-top:8px">${rows}</ul>
+    res = `<div class="okbox" style="background:var(--soft);color:var(--fg)">${m.pendingNote ? '<p class="small warn">반영 대기 중인 입력까지 반영한 보유로 계산했어요.</p>' : ''}${head}<ul class="rows" style="margin-top:8px">${rows}</ul>
       <p class="small muted">환율 ${F.toLocaleString('ko-KR')}원 · 다른 종목 가격은 "기준가 × (1 − 넣은 종목 등락률)"로 추정 · 이 판단은 이 폰에서만 해요(알림은 안 가요).</p></div>${btn}`;
   }
   return `<section class="card"><h2>가격 직접 넣기 ${closed ? '· 지금은 엔진이 안 보는 시간(데이마켓 등)' : ''}</h2>
@@ -529,7 +564,7 @@ function inputCard() {
       <label>수량 (주)<input id="f-q" inputmode="numeric" autocomplete="off" value="${esc(f.q)}" placeholder="예: 70"></label></div>
     <button class="btn" data-act="in-buy">직접 샀어요</button>`;
   return det('d-input', '직접 입력 · 일시정지', `
-    <p class="small">여기서 보낸 내용은 장 시간엔 1분 안에, 장 밖에서는 보통 5~10분 안에 반영되고 [반영] 알림으로 알려 줘요. 반영 전에는 맨 위에 "반영 대기 중"으로 보여요.</p>
+    <p class="small">여기서 보낸 내용은 장 시간엔 1분 안에 반영되고, 장 밖에서는 GitHub 확인 작업이 돌 때(수십 분~2시간) 반영돼요. 반영 전에도 맨 위 "반영 대기 중" 칸에 반영된 뒤의 보유와 매도 가격을 바로 보여 줘요.</p>
     ${linkNote()}${own}
     <h3 style="margin:0;font-size:16px">앱 밖에서 사고판 거래 추가</h3>
     <p class="small muted">이미 끝난 거래를 기록에 넣고, 손익을 운용 현금에 더해요.</p>

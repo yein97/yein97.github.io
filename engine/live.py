@@ -402,6 +402,11 @@ class LiveEngine:
         s = self.plans['final']
         key = cmd.get('k')
         sig = None
+        try:   # 입력한 시각 (반영이 늦어져도 산·판 시각은 입력 시각으로)
+            t_in = int(float(cmd.get('at') or now))
+        except (TypeError, ValueError):
+            t_in = int(now)
+        t_in = min(t_in, int(now))
         if key and str(key).startswith('test:'):
             word = {'done': '그대로 했어요', 'skip': '건너뛰기'}.get(act, act)
             return f'테스트 버튼 "{word}"이 잘 들어왔어요 · 보유는 바뀌지 않아요'
@@ -430,7 +435,7 @@ class LiveEngine:
             krw = float(str(cmd.get('krw') or '').replace(',', '') or 0)
             if not krw > 0:
                 raise ValueError('운용 금액(원)을 넣어 주세요')
-            delta = s.set_cash(krw / fx, int(now))
+            delta = s.set_cash(krw / fx, t_in)
             return (f"운용 현금을 {krw:,.0f}원으로 맞췄어요 ({'+' if delta >= 0 else '−'}{abs(delta * fx):,.0f}원은 "
                     f"입출금으로 기록, 손익에는 안 넣어요)")
         if act == 'trade':
@@ -441,7 +446,7 @@ class LiveEngine:
             bpx, spx = float(cmd.get('bpx') or 0), float(cmd.get('spx') or 0)
             if q <= 0 or bpx <= 0 or spx <= 0:
                 raise ValueError('수량·산 가격·판 가격을 넣어 주세요')
-            st_ = int(float(cmd.get('st') or now))
+            st_ = int(float(cmd.get('st') or t_in))
             bt = int(float(cmd.get('bt') or st_))
             tr = s.add_trade(SYMBOLS.index(tsym), q, bpx, spx, min(bt, st_), st_)
             return f"{tsym} {q}주 거래 기록: ${bpx:.2f} → ${spx:.2f} · {N.krw(tr['pnl_krw'])} (현금에 더했어요)"
@@ -461,7 +466,7 @@ class LiveEngine:
             if not price or q <= 0:
                 raise ValueError('체결가와 수량을 넣어 주세요')
             had = s.pos is not None
-            A = s.add_shares(SYMBOLS.index(sym), price, q, int(now // 300 * 300), date=self.decision_session(now))
+            A = s.add_shares(SYMBOLS.index(sym), price, q, t_in // 300 * 300, date=self.decision_session(t_in))
             if self.st.get('awaiting') and self.st['awaiting'].get('typ') == 'buy':
                 self.st['awaiting'] = None
             if had:
@@ -475,7 +480,7 @@ class LiveEngine:
                 raise ValueError('매수 체결가와 수량을 넣어 주세요')
             j = SYMBOLS.index(sym)
             keep = s.pos is not None and s.pos['j'] == j
-            s.set_actual_buy(j, price, q, int(now // 300 * 300), date=self.decision_session(now))
+            s.set_actual_buy(j, price, q, t_in // 300 * 300, date=self.decision_session(t_in))
             if sig is not None and not keep:            # 알림의 '다르게 했어요': 그 신호의 체결로 본다
                 s.pos['ft'], s.pos['sig'] = sig + 300, sig
             if self.st.get('awaiting') and (key is None or self.st['awaiting'].get('key') == key):
@@ -493,7 +498,7 @@ class LiveEngine:
                 return '보유가 없어 바꿀 것이 없어요'
             lb = self.market.last_bar
             last = lb['close'][s.pos['j']] if lb else None
-            tr = s.set_actual_sell(price, int(now), last)
+            tr = s.set_actual_sell(price, t_in, last)
             if self.st.get('awaiting'):
                 self.st['awaiting'] = None
             return f"{tr['etf']} {tr['shares']}주 매도 기록 @ ${tr['exit_px']:.2f} · {N.krw(tr['pnl_krw'])}"

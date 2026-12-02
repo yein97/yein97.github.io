@@ -355,3 +355,17 @@ def test_set_cash_is_a_flow_not_profit(cal, cfg, tmp_path):
     last = max(eqj['final_net'])
     assert eqj['final_net'][last] == pytest.approx(net0 + gain, abs=2)
     assert any('운용 현금을 5,000,000원으로' in m['title'] for m in eng.ntfy.sent)
+
+
+def test_late_applied_input_uses_input_time(cal, cfg, tmp_path):
+    """반영이 늦어져도 산 시각은 입력한 시각 (조기손절 60분 같은 시간 조건이 틀어지지 않게)."""
+    cmds = FakeCmds()
+    eng = make_live(cal, cfg, tmp_path, '2026-11-24', 21, 0, CaptureNtfy())
+    eng.cmds = cmds
+    eng.tick()
+    eng.plans['final'].reset_position()
+    t_input = et_epoch('2026-11-24', 21, 57)
+    cmds.msgs.append(dict(id='late1', time=t_input, message=json.dumps(dict(v=1, a='add', sym='SOXS', px='44.85', q='86'))))
+    eng.clock.t = et_epoch('2026-11-24', 22, 45)                     # 48분 늦게 반영
+    eng.tick()
+    assert eng.plans['final'].pos['ft'] == et_epoch('2026-11-24', 21, 55)
