@@ -266,7 +266,9 @@ function statusCard() {
   if (pos) {
     const pn = priceNow(v), j = pos.j, last = pn ? pn.price[j] : pos.px, r = last / pos.px - 1;
     const s = pn && !pn.manual && pn.reg ? k.sr : k.se, fx = R.cfg.fx_krw_per_usd;
-    const pnl = (pos.q * last * (1 - s) * (1 - k.fee) - pos.cost) * fx;
+    const F = (liveFx() || {}).rate || fx;                               // 화면 표시는 실제 환율
+    const gross = pos.q * (last - pos.px) * F;                           // 가격 기준 손익
+    const pnl = (pos.q * last * (1 - s) * (1 - k.fee) - pos.cost) * F;   // 수수료·체결 비용까지 뺀 손익
     const ext = pos.mode === 'ext';
     const lo = -k.sl, hi = ext ? k.tp2 : k.tp, at = x => Math.max(0, Math.min(100, (x - lo) / (hi - lo) * 100));
     const earlyEnd = pos.ft + k.early.minutes * 60, earlyOn = !ext && now() < earlyEnd + 300;
@@ -293,7 +295,8 @@ function statusCard() {
       <div class="big">${SYM[j]} ${pos.q}주 · <span class="${cls(r)}">${pct(r)}</span></div>
       <dl class="kv"><dt>체결가 ${pos.src === 'actual' ? '(실제 입력)' : '(모델)'}</dt><dd>${px(pos.px)}</dd>
         <dt>지금 가격</dt><dd>${px(last)}<br><span class="muted small">${priceNote(pn, SYM[j])}</span></dd>
-        <dt>손익<br><span class="small">지금 팔면 (수수료·체결 비용 뺀 값)</span></dt><dd class="${cls(pnl)}">${krw(pnl)}</dd><dt>체결 시각</dt><dd>${both(pos.ft).replace(' · ', '<br>')}</dd></dl>
+        <dt>손익 <span class="small">(가격 기준)</span></dt><dd class="${cls(gross)}">${krw(gross)} <span class="small">(${pct(r)})</span></dd>
+        <dt>비용까지 빼면<br><span class="small">수수료 사고팔 때 각 ${n100(k.fee)}% + ${s === k.se ? '시간외' : '정규장'} 불리한 체결 ${n100(s)}% 가정 · 환율 ${Math.round(F).toLocaleString('ko-KR')}원</span></dt><dd class="${cls(pnl)}">${krw(pnl)}</dd><dt>체결 시각</dt><dd>${both(pos.ft).replace(' · ', '<br>')}</dd></dl>
       <div class="gauge" role="img" aria-label="현재 수익률 ${pct(r)}">${zones}
         ${ticks.map(([x, l, c]) => `<span class="tk ${c === 'hi' ? 'hi' : ''} ${at(x) <= 0 ? 'l' : at(x) >= 100 ? 'r' : ''}" style="left:${at(x)}%">${l}</span>`).join('')}
         <span class="mk" style="left:${at(r)}%"></span></div>
