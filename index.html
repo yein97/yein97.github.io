@@ -93,6 +93,14 @@ details[open]>summary::after{content:"닫기"}
 code{font-family:ui-monospace,Menlo,monospace;font-size:.92em;background:var(--soft);padding:1px 5px;border-radius:6px;overflow-wrap:anywhere}
 a{color:var(--dn)}
 .foot{text-align:center;font-size:13px;color:var(--muted)}
+.calc{display:flex;flex-direction:column;gap:10px;border-top:1px solid var(--line);padding-top:14px}
+.calc input[type=range]{width:100%;min-height:36px;padding:0;border:0;background:transparent;accent-color:var(--warn)}
+.calc .rl{position:relative;height:18px;font-size:12px;color:var(--muted)}
+.calc .rl span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.calc .jump{display:flex;flex-wrap:wrap;gap:6px}
+.calc .jump button{min-height:36px;padding:4px 10px;font-size:14px;border-radius:999px}
+.calc .res{display:grid;grid-template-columns:auto 1fr;gap:4px 12px}
+.calc .res dt{color:var(--muted)} .calc .res dd{margin:0;text-align:right;font-weight:800}
 #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 18px);max-width:calc(100% - 32px);background:var(--fg);color:var(--bg);padding:12px 18px;border-radius:14px;font-weight:700;opacity:0;transition:opacity .2s;pointer-events:none;z-index:9}
 #toast.on{opacity:1}
 @media (max-width:560px){.kv.stack{grid-template-columns:minmax(0,1fr);gap:2px}.kv.stack dt{font-size:14px;margin-top:8px}.kv.stack dd{text-align:left}}
@@ -261,6 +269,41 @@ function staleNote(pn) {
   if (!pn || pn.manual || now() - pn.at < 15 * 60) return '';
   return `<p class="warnbox small">위 가격·손익은 마지막 시세(${barLabel(pn.t)}) 기준이에요. 데이마켓·주말에는 엔진이 시세를 못 봐요. 지금 손익은 아래 "가격 직접 넣기"에 토스 가격을 넣으면 바로 바뀌어요.</p>`;
 }
+// ---------- 평단 대비 % 계산기 (슬라이더) ----------
+const CALC = { min: -20, max: 25, step: 0.5 };
+function calcBlock(pos, s, F, r) {
+  const k = rules(), x0 = R.calc != null ? R.calc : Math.max(CALC.min, Math.min(CALC.max, Math.round(r * 200) / 2));
+  R.calcCtx = { pos, s, F };
+  const at = v => (v - CALC.min) / (CALC.max - CALC.min) * 100;
+  const marks = [[-k.sl * 100, '손절'], [-k.early.loss * 100, '조기'], [0, '0'], [k.tp * 100, '익절'], [k.tp2 * 100, '+15']];
+  const jumps = [[-k.sl * 100, `손절 −${n100(k.sl)}%`], [-k.early.loss * 100, `조기 −${n100(k.early.loss)}%`], [k.floor * 100, `바닥 +${n100(k.floor)}%`],
+    [k.tp * 100, `익절 +${n100(k.tp)}%`], [k.tp2 * 100, `목표 +${n100(k.tp2)}%`]];
+  return `<div class="calc"><h3 style="margin:0;font-size:16px">평단 대비 몇 %에 팔면? <span class="muted small">(끌어서 확인)</span></h3>
+    <div class="big" id="calc-pct">${pct(x0 / 100)}</div>
+    <input type="range" id="f-calc" min="${CALC.min}" max="${CALC.max}" step="${CALC.step}" value="${x0}" aria-label="평단 대비 퍼센트">
+    <div class="rl" aria-hidden="true">${marks.map(([v, l]) => `<span style="left:${at(v)}%">${l}</span>`).join('')}</div>
+    <div class="jump">${jumps.map(([v, l]) => `<button class="btn" data-act="calc-jump" data-v="${v}">${l}</button>`).join('')}</div>
+    <dl class="res" id="calc-res">${calcRows(x0)}</dl></div>`;
+}
+function calcRows(x) {
+  const c = R.calcCtx; if (!c) return '';
+  const { pos, s, F } = c, k = rules(), P = pos.px * (1 + x / 100), sym = SYM[pos.j];
+  const gross = pos.q * (P - pos.px) * F;
+  const net = (pos.q * P * (1 - s) * (1 - k.fee) - pos.cost) * F;
+  const zone = x <= -k.sl * 100 ? '손절 구간 (−12% 이하)' : x <= -k.early.loss * 100 ? '조기 손절 구간 (산 뒤 60분 안이면)' : x >= k.tp2 * 100 ? '연장 모드면 목표 +15% 익절' : x >= k.tp * 100 ? '익절 +5% 이상' : '기준선 사이 (계속 보유)';
+  return `<dt>이 가격에 팔면</dt><dd>$${px(P)} <span class="small muted">· 약 ${Math.round(P * F).toLocaleString('ko-KR')}원/주</span></dd>
+    <dt>${sym} ${pos.q}주 전부</dt><dd>약 ${Math.round(pos.q * P * F).toLocaleString('ko-KR')}원</dd>
+    <dt>${gross >= 0 ? '예상 이익' : '예상 손해'} <span class="small">(가격 기준)</span></dt><dd class="${cls(gross)}">${krw(gross)}</dd>
+    <dt>비용까지 빼면</dt><dd class="${cls(net)}">${krw(net)}</dd>
+    <dt>규칙</dt><dd style="font-weight:600">${zone}</dd>`;
+}
+function calcUpdate(x) {
+  R.calc = x;
+  const a = document.getElementById('calc-pct'), b = document.getElementById('calc-res'), sl = document.getElementById('f-calc');
+  if (a) a.textContent = pct(x / 100);
+  if (b) b.innerHTML = calcRows(x);
+  if (sl && +sl.value !== x) sl.value = x;
+}
 function statusCard() {
   const v = R.st.view, p = v.plans.final, pos = p.pos, k = rules(), lb = v.last_bar;
   if (pos) {
@@ -300,7 +343,7 @@ function statusCard() {
       <div class="gauge" role="img" aria-label="현재 수익률 ${pct(r)}">${zones}
         ${ticks.map(([x, l, c]) => `<span class="tk ${c === 'hi' ? 'hi' : ''} ${at(x) <= 0 ? 'l' : at(x) >= 100 ? 'r' : ''}" style="left:${at(x)}%">${l}</span>`).join('')}
         <span class="mk" style="left:${at(r)}%"></span></div>
-      <ul class="rows">${rows.join('')}</ul>${pend}${staleNote(pn)}</section>`;
+      <ul class="rows">${rows.join('')}</ul>${pend}${staleNote(pn)}${calcBlock(pos, s, F, r)}</section>`;
   }
   const ref = v.ref, line = v.entry_line;
   const pn = priceNow(v);
@@ -659,6 +702,7 @@ document.addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act, a = awaiting(), pos = R.st && R.st.view.plans.final.pos;
   if (act === 'plan') { R.plan = b.dataset.v; render(); return; }
+  if (act === 'calc-jump') { calcUpdate(+b.dataset.v); return; }
   if (act === 'resp' && a) {
     const done = b.dataset.v === 'done', what = done ? (a.typ === 'buy' ? '그대로 샀어요' : '그대로 팔았어요') : '건너뛰기';
     if (await sendCmd({ a: b.dataset.v, k: a.key }, what)) { markSent(a.key, what); render(); }
@@ -722,6 +766,7 @@ document.addEventListener('click', async e => {
   else if (act === 'topic-copy') { navigator.clipboard.writeText(store.get(LS.topic) || '').then(() => toast('복사했어요. ntfy 앱에 붙여넣으세요.'), () => toast('복사하지 못했어요')); }
 });
 document.addEventListener('input', e => {
+  if (e.target.id === 'f-calc') { calcUpdate(+e.target.value); return; }
   const m = { 'f-sym': 'sym', 'f-px': 'px', 'f-q': 'q', 'f-spx': 'spx', 'f-dpx': 'dpx', 'f-dq': 'dq', 'f-mpx': 'mpx', 'f-mfx': 'mfx', 'f-tq': 'tq', 'f-tb': 'tb', 'f-ts': 'ts', 'f-tt': 'tt', 'f-ck': 'ck', 'f-apx': 'apx', 'f-aq': 'aq' }[e.target.id];
   if (m) R.form[m] = e.target.value;
 });
